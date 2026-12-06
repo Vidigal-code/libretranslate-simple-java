@@ -1,409 +1,232 @@
 package com.java.vidigal.code.utilities.config;
 
-import com.java.vidigal.code.client.LibreTranslateClientImpl;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
+import java.net.URI;
+import java.util.Locale;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * Configuration class for the LibreTranslate API client, encapsulating settings for API access, rate limiting,
- * retries, caching, and thread management.
- * <p>
- * This immutable class is constructed using the {@link LibreTranslateConfigBuilder} and includes validation
- * to ensure required fields (e.g., API URL, auth key) are properly set. It supports features like
- * persistent caching, automatic thread shutdown, and configurable timeouts. The class uses SLF4J
- * for logging validation errors and is designed for use in the {@link LibreTranslateClientImpl}.
- * </p>
+ * Immutable settings of the LibreTranslate client: endpoint, credentials, timeouts, rate limit,
+ * retries and circuit breaker. Create instances with {@link #builder()} or {@link #fromProperties()}.
  *
  * @see LibreTranslateConfigBuilder
- * @see LibreTranslateClientImpl
- * @since 1.0
  */
-public class LibreTranslateConfig {
+public final class LibreTranslateConfig {
 
-    /**
-     * Logger for recording configuration validation errors.
-     */
-    private static final Logger logger = LoggerFactory.getLogger(LibreTranslateConfig.class);
+    private static final String PROPERTY_PREFIX = "libretranslate.";
 
-    /**
-     * The LibreTranslate API endpoint URL (e.g., "https://translate.fedilab.app/translate").
-     */
     private final String apiUrl;
-
-    /**
-     * The api key for accessing the LibreTranslate API.
-     */
     private final String apiKey;
-
-    /**
-     * The connection timeout for HTTP requests, in milliseconds.
-     */
     private final int connectionTimeout;
-
-    /**
-     * The socket timeout for HTTP requests, in milliseconds.
-     */
     private final int socketTimeout;
-
-    /**
-     * The maximum number of requests per second allowed by the rate limiter.
-     */
     private final int maxRequestsPerSecond;
-
-    /**
-     * The maximum number of retry attempts for failed requests.
-     */
     private final int maxRetries;
-
-    /**
-     * The cooldown period for rate limiting, in milliseconds.
-     */
     private final long rateLimitCooldown;
-
-    /**
-     * Flag indicating whether retry logic is enabled for transient failures.
-     */
     private final boolean retryEnabled;
-
-    /**
-     * Strategy for calculating retry delay intervals using exponential backoff.
-     */
-    private final ExponentialBackoffStrategy retryStrategy;
-
-
-    /**
-     * Flag indicating whether threads should be automatically closed on JVM shutdown.
-     */
+    private final RetryStrategy retryStrategy;
     private final boolean closedThreadAuto;
+    private final int circuitBreakerFailureThreshold;
+    private final long circuitBreakerResetTimeout;
 
-    /**
-     * Time-to-live for cache entries, in milliseconds; 0 disables TTL.
-     */
-    private final long cacheTtlMillis;
-
-    /**
-     * Interval for cache cleanup, in milliseconds; required if caching is enabled.
-     */
-    private final long cleanupIntervalMillis;
-
-    /**
-     * Flag indicating whether client instances should be tracked for automatic shutdown.
-     */
-    private final boolean trackInstances;
-
-    /**
-     * Constructs a new {@code LibreTranslateConfig} using the provided builder.
-     * <p>
-     * Initializes all configuration fields and performs validation to ensure required fields are
-     * properly set. Validation errors are logged via SLF4J and result in an
-     * {@link IllegalArgumentException}.
-     * </p>
-     * <p>
-     * Example:
-     * <pre>{@code
-     * LibreTranslateConfig config = LibreTranslateConfig.builder()
-     *     .apiUrl("https://translate.fedilab.app/translate")
-     *     .authKey("your-auth-key")
-     *     .enableCache(true)
-     *     .build();
-     * }</pre>
-     * </p>
-     *
-     * @param builder The builder containing configuration values.
-     * @throws IllegalArgumentException if validation fails (e.g., null or empty auth key, invalid timeouts).
-     * @since 1.0
-     */
     LibreTranslateConfig(LibreTranslateConfigBuilder builder) {
-        this.apiUrl = builder.getApiUrl();
-        this.apiKey = builder.getApiKey();
-        this.connectionTimeout = builder.getConnectionTimeout();
-        this.socketTimeout = builder.getSocketTimeout();
-        this.maxRequestsPerSecond = builder.getMaxRequestsPerSecond();
-        this.maxRetries = builder.getMaxRetries();
-        this.rateLimitCooldown = builder.getRateLimitCooldown();
-        this.retryEnabled = builder.isRetryEnabled();
-        this.closedThreadAuto = builder.isClosedThreadAuto();
-        this.cacheTtlMillis = builder.getCacheTtlMillis();
-        this.cleanupIntervalMillis = builder.getCleanupIntervalMillis();
-        this.retryStrategy = builder.getRetryStrategy();
-        this.trackInstances = builder.isTrackInstances();
-        validate();
+        this.apiUrl = requireHttpUrl(builder.apiUrl);
+        this.apiKey = builder.apiKey;
+        this.connectionTimeout = builder.connectionTimeout;
+        this.socketTimeout = builder.socketTimeout;
+        this.maxRequestsPerSecond = builder.maxRequestsPerSecond;
+        this.maxRetries = builder.maxRetries;
+        this.rateLimitCooldown = builder.rateLimitCooldown;
+        this.retryEnabled = builder.retryEnabled;
+        this.retryStrategy = builder.retryStrategy;
+        this.closedThreadAuto = builder.closedThreadAuto;
+        this.circuitBreakerFailureThreshold = builder.circuitBreakerFailureThreshold;
+        this.circuitBreakerResetTimeout = builder.circuitBreakerResetTimeout;
     }
 
     /**
-     * Creates a new builder for constructing a {@code LibreTranslateConfig} instance.
-     * <p>
-     * Example:
-     * <pre>{@code
-     * LibreTranslateConfig config = LibreTranslateConfig.builder()
-     *     .apiUrl("https://translate.fedilab.app/translate")
-     *     .authKey("your-auth-key")
-     *     .build();
-     * }</pre>
-     * </p>
+     * Creates a builder with the default settings.
      *
-     * @return A new {@link LibreTranslateConfigBuilder} instance.
-     * @see LibreTranslateConfigBuilder
-     * @since 1.0
+     * @return a new {@link LibreTranslateConfigBuilder}
      */
     public static LibreTranslateConfigBuilder builder() {
         return new LibreTranslateConfigBuilder();
     }
 
     /**
-     * Creates a {@link LibreTranslateConfig} instance from system properties or environment variables.
+     * Creates a configuration from system properties or environment variables.
      * <p>
-     * Loads configuration values with the following precedence:
-     * <ol>
-     *     <li>System properties (e.g., {@code -Dlibretranslate.api.url=https://translate.fedilab.app/translate})</li>
-     *     <li>Environment variables (e.g., {@code LIBRETRANSLATE_API_URL=https://translate.fedilab.app/translate})</li>
-     *     <li>Default values from a new {@link LibreTranslateConfigBuilder}</li>
-     * </ol>
+     * Each setting is read from the system property first and then from the environment variable
+     * with the same name in upper case and underscores (e.g. {@code libretranslate.api.url} or
+     * {@code LIBRETRANSLATE_API_URL}); settings that are not defined keep their default value.
      * </p>
-     * <p>
-     * Supported configuration keys:
      * <ul>
-     *     <li>{@code libretranslate.api.url}: API endpoint URL</li>
-     *     <li>{@code libretranslate.auth.key}: Authentication key</li>
-     *     <li>{@code libretranslate.connection.timeout}: Connection timeout in milliseconds</li>
-     *     <li>{@code libretranslate.socket.timeout}: Socket timeout in milliseconds</li>
-     *     <li>{@code libretranslate.max.requests.per.second}: Maximum requests per second</li>
-     *     <li>{@code libretranslate.max.retries}: Maximum retry attempts</li>
-     *     <li>{@code libretranslate.rate.limit.cooldown}: Rate limit cooldown in milliseconds</li>
-     *     <li>{@code libretranslate.retry.enabled}: Enable retry logic (true/false)</li>
-     *     <li>{@code libretranslate.closed.thread.auto}: Enable auto thread closure (true/false)</li>
-     *     <li>{@code libretranslate.cache.ttl.millis}: Cache TTL in milliseconds</li>
-     *     <li>{@code libretranslate.cleanup.interval.millis}: Cache cleanup interval in milliseconds</li>
-     *     <li>{@code libretranslate.track.instances}: Track client instances (true/false)</li>
+     *     <li>{@code libretranslate.api.url} (required)</li>
+     *     <li>{@code libretranslate.auth.key}</li>
+     *     <li>{@code libretranslate.connection.timeout}</li>
+     *     <li>{@code libretranslate.socket.timeout}</li>
+     *     <li>{@code libretranslate.max.requests.per.second}</li>
+     *     <li>{@code libretranslate.max.retries}</li>
+     *     <li>{@code libretranslate.rate.limit.cooldown}</li>
+     *     <li>{@code libretranslate.retry.enabled}</li>
+     *     <li>{@code libretranslate.closed.thread.auto}</li>
+     *     <li>{@code libretranslate.circuit.breaker.failure.threshold}</li>
+     *     <li>{@code libretranslate.circuit.breaker.reset.timeout}</li>
      * </ul>
-     * </p>
-     * <p>
-     * Example:
-     * <pre>{@code
-     * // Set system properties
-     * System.setProperty("libretranslate.api.url", "https://translate.fedilab.app/translate");
-     * System.setProperty("libretranslate.auth.key", "your-auth-key");
-     * LibreTranslateConfig config = LibreTranslateConfig.fromProperties();
-     * }</pre>
-     * </p>
      *
-     * @return A configured {@link LibreTranslateConfig} instance.
-     * @throws IllegalArgumentException if required properties are missing or invalid.
-     * @see LibreTranslateConfigBuilder
-     * @since 1.0
+     * @return the configuration
+     * @throws IllegalArgumentException if the API URL is missing or a value is invalid
      */
     public static LibreTranslateConfig fromProperties() {
-        LibreTranslateConfigBuilder builder = LibreTranslateConfig.builder();
-
-        // Helper method to get property or environment variable
-        Function<String, String> getProperty = key -> {
-            String prop = System.getProperty(key);
-            if (prop != null) return prop;
-            String envKey = key.replace(".", "_").toUpperCase();
-            return System.getenv(envKey);
-        };
-
-        // Load properties
-        String apiUrl = getProperty.apply("libretranslate.api.url");
-        if (apiUrl != null) builder.apiUrl(apiUrl);
-
-        String authKey = getProperty.apply("libretranslate.auth.key");
-        if (authKey != null) builder.apiKey(authKey);
-
-        String connTimeout = getProperty.apply("libretranslate.connection.timeout");
-        if (connTimeout != null) builder.connectionTimeout(Integer.parseInt(connTimeout));
-
-        String socketTimeout = getProperty.apply("libretranslate.socket.timeout");
-        if (socketTimeout != null) builder.socketTimeout(Integer.parseInt(socketTimeout));
-
-        String maxReqPerSec = getProperty.apply("libretranslate.max.requests.per.second");
-        if (maxReqPerSec != null) builder.maxRequestsPerSecond(Integer.parseInt(maxReqPerSec));
-
-        String maxRetries = getProperty.apply("libretranslate.max.retries");
-        if (maxRetries != null) builder.maxRetries(Integer.parseInt(maxRetries));
-
-        String rateLimitCooldown = getProperty.apply("libretranslate.rate.limit.cooldown");
-        if (rateLimitCooldown != null) builder.rateLimitCooldown(Long.parseLong(rateLimitCooldown));
-
-        String retryEnabled = getProperty.apply("libretranslate.retry.enabled");
-        if (retryEnabled != null) builder.enableRetry(Boolean.parseBoolean(retryEnabled));
-
-        String closedThreadAuto = getProperty.apply("libretranslate.closed.thread.auto");
-        if (closedThreadAuto != null) builder.closedThreadAuto(Boolean.parseBoolean(closedThreadAuto));
-
-        String cacheTtlMillis = getProperty.apply("libretranslate.cache.ttl.millis");
-        if (cacheTtlMillis != null) builder.cacheTtlMillis(Long.parseLong(cacheTtlMillis));
-
-        String cleanupIntervalMillis = getProperty.apply("libretranslate.cleanup.interval.millis");
-        if (cleanupIntervalMillis != null) builder.cleanupIntervalMillis(Long.parseLong(cleanupIntervalMillis));
-
-        String trackInstances = getProperty.apply("libretranslate.track.instances");
-        if (trackInstances != null) builder.trackInstances(Boolean.parseBoolean(trackInstances));
-
+        LibreTranslateConfigBuilder builder = builder();
+        apply("api.url", Function.identity(), builder::apiUrl);
+        apply("auth.key", Function.identity(), builder::apiKey);
+        apply("connection.timeout", Integer::valueOf, builder::connectionTimeout);
+        apply("socket.timeout", Integer::valueOf, builder::socketTimeout);
+        apply("max.requests.per.second", Integer::valueOf, builder::maxRequestsPerSecond);
+        apply("max.retries", Integer::valueOf, builder::maxRetries);
+        apply("rate.limit.cooldown", Long::valueOf, builder::rateLimitCooldown);
+        apply("retry.enabled", Boolean::valueOf, builder::enableRetry);
+        apply("closed.thread.auto", Boolean::valueOf, builder::closedThreadAuto);
+        apply("circuit.breaker.failure.threshold", Integer::valueOf, builder::circuitBreakerFailureThreshold);
+        apply("circuit.breaker.reset.timeout", Long::valueOf, builder::circuitBreakerResetTimeout);
         return builder.build();
     }
 
-    /**
-     * Validates the configuration fields.
-     * <p>
-     * Ensures that required fields (e.g., auth key, API URL) are non-null and non-empty, and that
-     * numerical values (e.g., max requests, timeouts) are valid. Logs errors via SLF4J and throws
-     * an {@link IllegalArgumentException} if validation fails.
-     * </p>
-     *
-     * @throws IllegalArgumentException if any validation check fails.
-     * @since 1.0
-     */
-    private void validate() {
-        if (retryEnabled && retryStrategy == null) {
-            logger.error("Retry strategy must be specified when retries are enabled");
-            throw new IllegalArgumentException("Retry strategy must be specified when retries are enabled");
+    private static <T> void apply(String name, Function<String, T> parser, Consumer<T> setter) {
+        String key = PROPERTY_PREFIX + name;
+        String value = System.getProperty(key);
+        if (value == null) {
+            value = System.getenv(key.replace('.', '_').toUpperCase(Locale.ROOT));
         }
-        if (apiUrl == null || apiUrl.isBlank()) {
-            logger.error("LibreTranslate API URL is null or empty");
+        if (value == null || value.isBlank()) {
+            return;
+        }
+        T parsed;
+        try {
+            parsed = parser.apply(value.strip());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid value for " + key + ": " + value, e);
+        }
+        setter.accept(parsed);
+    }
+
+    private static String requireHttpUrl(String url) {
+        if (url == null) {
             throw new IllegalArgumentException("LibreTranslate API URL cannot be null or empty");
         }
-        if (maxRequestsPerSecond <= 0) {
-            logger.error("Max requests per second must be positive");
-            throw new IllegalArgumentException("Max requests per second must be positive");
+        URI uri = URI.create(url);
+        boolean http = "http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme());
+        if (!http || uri.getHost() == null) {
+            throw new IllegalArgumentException("LibreTranslate API URL must be an absolute HTTP(S) URL: " + url);
         }
-        if (cacheTtlMillis < 0) {
-            logger.error("Cache TTL must be non-negative");
-            throw new IllegalArgumentException("Cache TTL must be non-negative");
-        }
+        return url;
     }
 
     /**
-     * Checks if client instances should be tracked for automatic shutdown.
+     * Returns the URL of the translate endpoint.
      *
-     * @return {@code true} if instance tracking is enabled; {@code false} otherwise.
-     * @since 1.0
-     */
-    public boolean isTrackInstances() {
-        return trackInstances;
-    }
-
-    /**
-     * Returns the LibreTranslate API endpoint URL.
-     *
-     * @return The API endpoint URL (e.g., "https://translate.fedilab.app/translate").
-     * @since 1.0
+     * @return the endpoint URL
      */
     public String getApiUrl() {
         return apiUrl;
     }
 
     /**
-     * Returns the認証 key for accessing the LibreTranslate API.
+     * Returns the API key sent with every request.
      *
-     * @return The authentication key.
-     * @since 1.0
+     * @return the API key, or {@code null} if none is configured
      */
     public String getApiKey() {
         return apiKey;
     }
 
     /**
-     * Returns the connection timeout for HTTP requests.
+     * Returns the connection timeout.
      *
-     * @return The connection timeout in milliseconds.
-     * @since 1.0
+     * @return the timeout in milliseconds
      */
     public int getConnectionTimeout() {
         return connectionTimeout;
     }
 
     /**
-     * Returns the socket timeout for HTTP requests.
+     * Returns the response timeout of a request.
      *
-     * @return The socket timeout in milliseconds.
-     * @since 1.0
+     * @return the timeout in milliseconds
      */
     public int getSocketTimeout() {
         return socketTimeout;
     }
 
     /**
-     * Returns the maximum number of requests per second allowed by the rate limiter.
+     * Returns the maximum number of requests sent per second.
      *
-     * @return The maximum requests per second.
-     * @since 1.0
+     * @return the requests per second
      */
     public int getMaxRequestsPerSecond() {
         return maxRequestsPerSecond;
     }
 
     /**
-     * Returns the maximum number of retry attempts for failed requests.
+     * Returns how many times a request failing with a transient error is retried.
      *
-     * @return The maximum retry attempts.
-     * @since 1.0
+     * @return the number of retries
      */
     public int getMaxRetries() {
         return maxRetries;
     }
 
     /**
-     * Returns the cooldown period for rate limiting.
+     * Returns how long requests are paused after the server answers HTTP 429.
      *
-     * @return The rate limit cooldown in milliseconds.
-     * @since 1.0
+     * @return the pause in milliseconds
      */
     public long getRateLimitCooldown() {
         return rateLimitCooldown;
     }
 
     /**
-     * Checks if retry logic is enabled for transient failures.
+     * Tells whether transient failures are retried.
      *
-     * @return {@code true} if retry logic is enabled; {@code false} otherwise.
-     * @since 1.0
+     * @return {@code true} if retries are enabled
      */
     public boolean isRetryEnabled() {
         return retryEnabled;
     }
 
     /**
-     * Returns the retry strategy used when retry is enabled.
+     * Returns the strategy computing the delay between retries.
      *
-     * @return The {@link ExponentialBackoffStrategy} for retry delays, or {@code null} if retries are disabled.
-     * @see ExponentialBackoffStrategy
-     * @since 1.0
+     * @return the retry strategy
      */
-    public ExponentialBackoffStrategy getRetryStrategy() {
+    public RetryStrategy getRetryStrategy() {
         return retryStrategy;
     }
 
-
     /**
-     * Checks if threads should be automatically closed on JVM shutdown.
+     * Tells whether the client is closed automatically when the JVM shuts down.
      *
-     * @return {@code true} if automatic thread closure is enabled; {@code false} otherwise.
-     * @since 1.0
+     * @return {@code true} if the client is closed on JVM shutdown
      */
     public boolean isClosedThreadAuto() {
         return closedThreadAuto;
     }
 
     /**
-     * Returns the time-to-live for cache entries.
+     * Returns how many consecutive failed requests open the circuit breaker.
      *
-     * @return The cache TTL in milliseconds; 0 disables TTL.
-     * @since 1.0
+     * @return the failure threshold
      */
-    public long getCacheTtlMillis() {
-        return cacheTtlMillis;
+    public int getCircuitBreakerFailureThreshold() {
+        return circuitBreakerFailureThreshold;
     }
 
     /**
-     * Returns the interval for performing cache cleanup.
+     * Returns how long the circuit breaker rejects requests before trying the server again.
      *
-     * @return The cache cleanup interval in milliseconds.
-     * @since 1.0
+     * @return the timeout in milliseconds
      */
-    public long getCleanupIntervalMillis() {
-        return cleanupIntervalMillis;
+    public long getCircuitBreakerResetTimeout() {
+        return circuitBreakerResetTimeout;
     }
 }

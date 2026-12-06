@@ -1,146 +1,143 @@
 package com.java.vidigal.code.test.ratelimit;
 
 import com.java.vidigal.code.utilities.ratelimit.TokenBucketRateLimiter;
-import org.junit.jupiter.api.BeforeEach;
+import com.java.vidigal.code.utilities.ratelimit.TokenBucketRateLimiter.RateLimiterStats;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
-import java.util.concurrent.CountDownLatch;
+import java.time.Duration;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Unit tests for the {@link TokenBucketRateLimiter} class, verifying its functionality in enforcing
- * rate limits using a token bucket algorithm. Tests cover token acquisition within capacity, token
- * refill over time, blocking behavior when tokens are depleted, handling of concurrent access, and
- * validation of constructor parameters.
+ * Timing assertions only check lower bounds, which hold regardless of how slow the machine is.
  */
+@Timeout(10)
 class TokenBucketRateLimiterTest {
 
-    /**
-     * Instance of {@link TokenBucketRateLimiter} under test, initialized with a capacity of 5 tokens
-     * and a refill period of 1000 milliseconds.
-     */
-    private TokenBucketRateLimiter rateLimiter;
-
-    /**
-     * Sets up the test environment before each test. Initializes a new
-     * {@link TokenBucketRateLimiter} with a capacity of 5 tokens, a refill period of 1000 milliseconds,
-     * and logging disabled.
-     */
-    @BeforeEach
-    void setUp() {
-        rateLimiter = new TokenBucketRateLimiter(5, 1000);
+    private static long elapsedMillisSince(long startNanos) {
+        return Duration.ofNanos(System.nanoTime() - startNanos).toMillis();
     }
 
-    /**
-     * Tests that {@link TokenBucketRateLimiter#acquire} allows acquiring tokens within the configured
-     * capacity. Verifies that after acquiring all available tokens, the current token count is zero
-     * and the capacity remains as configured.
-     *
-     * @throws InterruptedException if the thread is interrupted during token acquisition.
-     */
     @Test
-    void shouldAcquireTokensWithinCapacity() throws InterruptedException {
-        for (int i = 0; i < 5; i++) {
-            rateLimiter.acquire();
-        }
-        TokenBucketRateLimiter.RateLimiterStats stats = rateLimiter.getStats();
-        assertEquals(0, stats.currentTokens(), "Current tokens should be 0 after acquiring all");
-        assertEquals(5, stats.capacity(), "Capacity should remain 5");
+    void shouldStartWithFullBucket() {
+        TokenBucketRateLimiter rateLimiter = new TokenBucketRateLimiter(1, 0);
+
+        RateLimiterStats stats = rateLimiter.getStats();
+
+        assertEquals(1, stats.currentTokens());
+        assertEquals(1, stats.capacity());
     }
 
-    /**
-     * Tests that tokens are refilled over time according to the configured refill period. Verifies
-     * that after depleting tokens and waiting for the refill period, new tokens are available for
-     * acquisition, and the current token count is non-negative.
-     *
-     * @throws InterruptedException if the thread is interrupted during token acquisition or sleep.
-     */
     @Test
-    void shouldRefillTokensAfterTime() throws InterruptedException {
-        for (int i = 0; i < 5; i++) {
-            rateLimiter.acquire();
-        }
-        Thread.sleep(1100); // Wait for refill (1 token per 200ms, 5 tokens in ~1000ms)
-        rateLimiter.acquire();
-        TokenBucketRateLimiter.RateLimiterStats stats = rateLimiter.getStats();
-        assertTrue(stats.currentTokens() >= 0, "Current tokens should be non-negative after refill");
+    void shouldAllowBurstUpToCapacityWithoutWaiting() {
+        TokenBucketRateLimiter rateLimiter = new TokenBucketRateLimiter(1, 0);
+
+        assertTrue(rateLimiter.tryAcquire());
+        assertFalse(rateLimiter.tryAcquire(), "The bucket holds a single token");
     }
 
-    /**
-     * Tests that {@link TokenBucketRateLimiter#acquire} blocks when tokens are depleted until new
-     * tokens are refilled. Verifies that multiple threads attempting to acquire tokens wait for the
-     * refill period, and the total execution time reflects the cooldown period.
-     *
-     * @throws InterruptedException if the thread is interrupted while awaiting the latch.
-     */
     @Test
-    void shouldBlockWhenTokensDepleted() throws InterruptedException {
-        ExecutorService executor = Executors.newFixedThreadPool(6);
-        CountDownLatch latch = new CountDownLatch(6);
+    void shouldWaitForTheNextTokenWhenBucketIsEmpty() throws InterruptedException {
+        TokenBucketRateLimiter rateLimiter = new TokenBucketRateLimiter(5, 0);
+        long startNanos = System.nanoTime();
 
-        long startTime = System.currentTimeMillis();
         for (int i = 0; i < 6; i++) {
-            executor.submit(() -> {
-                try {
-                    rateLimiter.acquire();
-                    latch.countDown();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            });
+            rateLimiter.acquire();
         }
 
-        assertTrue(latch.await(2, TimeUnit.SECONDS), "All threads should complete within 2 seconds");
-        long elapsed = System.currentTimeMillis() - startTime;
-        assertTrue(elapsed >= 1000, "Elapsed time should reflect cooldown period");
-        executor.shutdown();
+        long elapsedMillis = elapsedMillisSince(startNanos);
+        assertTrue(elapsedMillis >= 150, "The sixth token is refilled after 200 ms, took " + elapsedMillis + " ms");
     }
 
-    /**
-     * Tests that constructing a {@link TokenBucketRateLimiter} with an invalid (zero or negative)
-     * capacity throws an {@link IllegalArgumentException} with the appropriate error message.
-     */
     @Test
-    void shouldThrowExceptionForInvalidCapacity() {
-        IllegalArgumentException exception = assertThrows(
-                IllegalArgumentException.class,
-                () -> new TokenBucketRateLimiter(0, 1000),
-                "Expected IllegalArgumentException for invalid capacity"
-        );
-        assertEquals("Max requests per second must be positive", exception.getMessage(),
-                "Exception message should indicate positive capacity required");
-    }
-
-    /**
-     * Tests that {@link TokenBucketRateLimiter} handles concurrent access correctly. Verifies that
-     * multiple threads acquiring tokens respect the rate limit, and the current token count remains
-     * within the configured capacity.
-     *
-     * @throws InterruptedException if the thread is interrupted while awaiting the latch.
-     */
-    @Test
-    void shouldHandleConcurrentAccess() throws InterruptedException {
-        ExecutorService executor = Executors.newFixedThreadPool(10);
-        CountDownLatch latch = new CountDownLatch(10);
-
-        for (int i = 0; i < 10; i++) {
-            executor.submit(() -> {
-                try {
-                    rateLimiter.acquire();
-                    latch.countDown();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            });
+    void shouldRefillOverTime() throws InterruptedException {
+        TokenBucketRateLimiter rateLimiter = new TokenBucketRateLimiter(20, 0);
+        while (rateLimiter.tryAcquire()) {
+            // drain the bucket
         }
 
-        assertTrue(latch.await(3, TimeUnit.SECONDS), "All threads should complete within 3 seconds");
-        TokenBucketRateLimiter.RateLimiterStats stats = rateLimiter.getStats();
-        assertTrue(stats.currentTokens() <= 5, "Current tokens should not exceed capacity");
-        executor.shutdown();
+        rateLimiter.acquire();
+
+        RateLimiterStats stats = rateLimiter.getStats();
+        assertTrue(stats.refillCount() >= 1, "A token should be refilled every 50 ms");
+        assertTrue(stats.currentTokens() <= stats.capacity());
+    }
+
+    @Test
+    void shouldSuspendRefillDuringCooldown() throws InterruptedException {
+        TokenBucketRateLimiter rateLimiter = new TokenBucketRateLimiter(100, 300);
+
+        rateLimiter.cooldown();
+        assertFalse(rateLimiter.tryAcquire(), "The bucket is emptied by the cooldown");
+        long startNanos = System.nanoTime();
+        rateLimiter.acquire();
+
+        long elapsedMillis = elapsedMillisSince(startNanos);
+        assertTrue(elapsedMillis >= 250, "Tokens come back after the cooldown, took " + elapsedMillis + " ms");
+    }
+
+    @Test
+    void shouldApplyUpdatedRate() {
+        TokenBucketRateLimiter rateLimiter = new TokenBucketRateLimiter(10, 0);
+
+        rateLimiter.update(2, 0);
+
+        RateLimiterStats stats = rateLimiter.getStats();
+        assertEquals(2, stats.capacity());
+        assertEquals(2, stats.currentTokens(), "Tokens above the new capacity are discarded");
+    }
+
+    @Test
+    void shouldNeverExceedTheRateUnderConcurrency() throws Exception {
+        int capacity = 50;
+        int acquisitions = 60;
+        TokenBucketRateLimiter rateLimiter = new TokenBucketRateLimiter(capacity, 0);
+        AtomicInteger acquired = new AtomicInteger();
+        long startNanos = System.nanoTime();
+
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?>[] tasks = new Future<?>[acquisitions];
+            for (int i = 0; i < acquisitions; i++) {
+                tasks[i] = executor.submit(() -> {
+                    rateLimiter.acquire();
+                    return acquired.incrementAndGet();
+                });
+            }
+            for (Future<?> task : tasks) {
+                task.get();
+            }
+        }
+
+        long elapsedMillis = elapsedMillisSince(startNanos);
+        assertEquals(acquisitions, acquired.get());
+        assertTrue(elapsedMillis >= 150, "Ten tokens beyond the burst need 200 ms, took " + elapsedMillis + " ms");
+    }
+
+    @Test
+    void shouldStopWaitingWhenInterrupted() {
+        TokenBucketRateLimiter rateLimiter = new TokenBucketRateLimiter(1, 0);
+        Thread.currentThread().interrupt();
+
+        assertThrows(InterruptedException.class, rateLimiter::acquire);
+    }
+
+    @Test
+    void shouldRejectInvalidParameters() {
+        TokenBucketRateLimiter rateLimiter = new TokenBucketRateLimiter(1, 0);
+
+        IllegalArgumentException invalidRate = assertThrows(IllegalArgumentException.class,
+                () -> new TokenBucketRateLimiter(0, 1_000));
+        assertEquals("Max requests per second must be positive", invalidRate.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new TokenBucketRateLimiter(1, -1));
+        assertThrows(IllegalArgumentException.class, () -> rateLimiter.update(0, 0));
+        assertThrows(IllegalArgumentException.class, () -> rateLimiter.update(1, -1));
     }
 }

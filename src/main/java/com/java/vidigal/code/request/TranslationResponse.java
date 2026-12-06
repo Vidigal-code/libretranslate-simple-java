@@ -1,35 +1,21 @@
 package com.java.vidigal.code.request;
 
-import com.fasterxml.jackson.annotation.JsonCreator;
-import com.fasterxml.jackson.annotation.JsonProperty;
-
 import java.util.List;
+import java.util.Objects;
 
 /**
- * Represents a response from the LibreTranslate API containing translations.
+ * The translations returned for a {@link TranslationRequest}, in the order of the requested texts.
+ *
+ * @param translations the translations, one per requested text
  */
-public class TranslationResponse {
-
-    @JsonProperty("translations")
-    private final List<Translation> translations;
-
-    public TranslationResponse() {
-        this.translations = null;
-    }
-
-    @JsonCreator
-    public TranslationResponse(
-            @JsonProperty("translations") List<Translation> translations
-    ) {
-        this.translations = translations;
-    }
+public record TranslationResponse(List<Translation> translations) {
 
     /**
-     * Gets the list of translations.
+     * Takes an immutable copy of the translations.
      *
-     * @return The translations.
+     * @throws NullPointerException if {@code translations} or one of its elements is null
      */
-    public List<Translation> getTranslations() {
-        return translations;
+    public TranslationResponse {
+        translations = List.copyOf(Objects.requireNonNull(translations, "translations"));
     }
 }

@@ -7,348 +7,293 @@ import com.java.vidigal.code.exception.LibreTranslateException;
 import com.java.vidigal.code.language.Language;
 import com.java.vidigal.code.language.LanguageRegistry;
 import com.java.vidigal.code.request.Translation;
+import com.java.vidigal.code.request.TranslationRequest;
 import com.java.vidigal.code.request.TranslationResponse;
 import com.java.vidigal.code.utilities.config.LibreTranslateConfig;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.UnaryOperator;
+import java.util.concurrent.CompletionException;
 
 /**
- * A facade for simplified interaction with the LibreTranslate translation API.
- * <p>
- * This class provides high-level methods for synchronous and asynchronous translations, supporting
- * both single and batch text operations. It integrates with {@link LibreTranslateClient} for API
- * communication, {@link LanguageRegistry} for language validation, and supports caching and
- * monitoring features. The plugin ensures proper resource management and validation, using SLF4J
- * for logging errors and debug information.
- * </p>
- * <h3>Example Usage:</h3>
+ * Facade of the library: translates single texts or batches, synchronously or asynchronously,
+ * validating the languages against a {@link LanguageRegistry} before calling the API.
  * <pre>{@code
- * LibreTranslatePlugin plugin = new LibreTranslatePlugin("https://translate.fedilab.app", "your-api-key");
- * String translated = plugin.translateText("Bonjour", "EN", "FR");
- * System.out.println(translated); // Outputs: "Hello"
- * plugin.shutdown();
+ * try (LibreTranslatePlugin plugin = new LibreTranslatePlugin("https://libretranslate.com/translate", "your-api-key")) {
+ *     String translated = plugin.translateText("Bonjour", "en", "fr");
+ *     System.out.println(translated); // Hello
+ * }
  * }</pre>
  *
  * @author Vidigal
- * @version 1.0
- * @since 1.0
  */
-public class LibreTranslatePlugin {
+public class LibreTranslatePlugin implements AutoCloseable {
 
-    private static final Logger logger = LoggerFactory.getLogger(LibreTranslatePlugin.class);
-    private static final int MAX_BATCH_SIZE = 50;
-    private static final String TEXT_NOT_NULL_OR_EMPTY = "Text to translate must not be null or empty";
-    private static final String TARGET_LANG_NOT_NULL_OR_EMPTY = "Target language must not be null or empty";
-    private static final String TEXT_BATCH_NOT_NULL_OR_EMPTY = "Text batch to translate must not be null or empty";
-
-    private static final UnaryOperator<String> TO_LOWER_CASE = String::toLowerCase;
+    /** Maximum number of texts accepted in a single batch. */
+    public static final int MAX_BATCH_SIZE = 50;
 
     private final LibreTranslateClient client;
     private final LanguageRegistry languageRegistry;
 
     /**
-     * Constructs a {@code LibreTranslatePlugin} with the specified API URL and key.
+     * Creates a plugin for a server that does not require an API key.
      *
-     * @param apiUrl the LibreTranslate API endpoint URL (e.g., "https://translate.fedilab.app")
-     * @param apiKey the authentication key for the LibreTranslate API
-     * @throws IllegalArgumentException if {@code apiUrl} or {@code apiKey} is null or empty
+     * @param apiUrl the URL of the translate endpoint (e.g. {@code https://libretranslate.com/translate})
+     * @throws IllegalArgumentException if {@code apiUrl} is null, blank or not an HTTP(S) URL
      */
-    public LibreTranslatePlugin(String apiUrl, String apiKey) {
-        this(LibreTranslateConfig.builder().apiUrl(apiUrl).apiKey(apiKey).build(), new LanguageRegistry());
+    public LibreTranslatePlugin(String apiUrl) {
+        this(LibreTranslateConfig.builder().apiUrl(apiUrl).build());
     }
 
     /**
-     * Constructs a {@code LibreTranslatePlugin} with a custom configuration and language registry.
+     * Creates a plugin with the given endpoint and API key.
      *
-     * @param config           the configuration for the LibreTranslate client
-     * @param languageRegistry the registry for validating supported languages, or null for default
+     * @param apiUrl the URL of the translate endpoint (e.g. {@code https://libretranslate.com/translate})
+     * @param apiKey the API key sent with every request
+     * @throws IllegalArgumentException if {@code apiUrl} or {@code apiKey} is null or blank
+     */
+    public LibreTranslatePlugin(String apiUrl, String apiKey) {
+        this(LibreTranslateConfig.builder().apiUrl(apiUrl).apiKey(apiKey).build());
+    }
+
+    /**
+     * Creates a plugin with a custom configuration and the default languages.
+     *
+     * @param config the client configuration
+     * @throws IllegalArgumentException if {@code config} is null
+     */
+    public LibreTranslatePlugin(LibreTranslateConfig config) {
+        this(config, null);
+    }
+
+    /**
+     * Creates a plugin with a custom configuration and language registry.
+     *
+     * @param config           the client configuration
+     * @param languageRegistry the registry used to validate languages, or {@code null} for the default one
      * @throws IllegalArgumentException if {@code config} is null
      */
     public LibreTranslatePlugin(LibreTranslateConfig config, LanguageRegistry languageRegistry) {
-        if (config == null) {
-            logger.error("Configuration cannot be null");
-            throw new IllegalArgumentException("Configuration cannot be null");
-        }
-        this.client = new LibreTranslateClientImpl(config);
+        this(new LibreTranslateClientImpl(config), languageRegistry);
+    }
+
+    /**
+     * Creates a plugin on top of an existing client.
+     *
+     * @param client           the client used to call the API; it is closed together with the plugin
+     * @param languageRegistry the registry used to validate languages, or {@code null} for the default one
+     * @throws NullPointerException if {@code client} is null
+     */
+    public LibreTranslatePlugin(LibreTranslateClient client, LanguageRegistry languageRegistry) {
+        this.client = Objects.requireNonNull(client, "client");
         this.languageRegistry = languageRegistry != null ? languageRegistry : new LanguageRegistry();
     }
 
     /**
-     * Constructs a {@code LibreTranslatePlugin} with a custom configuration.
-     *
-     * @param config the configuration for the LibreTranslate client
-     * @throws IllegalArgumentException if {@code config} is null
-     */
-    public LibreTranslatePlugin(LibreTranslateConfig config) {
-        this(config, new LanguageRegistry());
-    }
-
-    /**
-     * Translates a single text to the target language with auto-detected source language.
+     * Translates a text, letting the server detect the source language.
      *
      * @param text       the text to translate
-     * @param targetLang the target language code (e.g., "EN", "FR")
+     * @param targetLang the target language code (e.g. "en", "fr")
      * @return the translated text
-     * @throws LibreTranslateException  if translation fails or target language is unsupported
-     * @throws IllegalArgumentException if {@code text} or {@code targetLang} is invalid
+     * @throws LibreTranslateException  if the translation fails or the target language is unsupported
+     * @throws IllegalArgumentException if {@code text} or {@code targetLang} is null or blank
      */
     public String translate(String text, String targetLang) throws LibreTranslateException {
-        return translateText(text, targetLang, Language.AUTO.getCode());
+        return translateText(text, targetLang, null);
     }
 
     /**
-     * Translates a single text to the target language with auto-detected source language.
+     * Translates a text, letting the server detect the source language.
      *
      * @param text       the text to translate
-     * @param targetLang the target language code (e.g., "EN", "FR")
+     * @param targetLang the target language code (e.g. "en", "fr")
      * @return the translated text
-     * @throws LibreTranslateException  if translation fails or target language is unsupported
-     * @throws IllegalArgumentException if {@code text} or {@code targetLang} is invalid
+     * @throws LibreTranslateException  if the translation fails or the target language is unsupported
+     * @throws IllegalArgumentException if {@code text} or {@code targetLang} is null or blank
      */
     public String translateText(String text, String targetLang) throws LibreTranslateException {
-        return translateText(text, targetLang, Language.AUTO.getCode());
+        return translateText(text, targetLang, null);
     }
 
     /**
-     * Translates a single text to the target language, optionally specifying the source language.
+     * Translates a text.
      *
      * @param text       the text to translate
-     * @param targetLang the target language code (e.g., "EN", "FR")
-     * @param sourceLang the source language code (e.g., "EN", "FR"), or null for auto-detection
+     * @param targetLang the target language code (e.g. "en", "fr")
+     * @param sourceLang the source language code, or {@code null} to let the server detect it
      * @return the translated text
-     * @throws LibreTranslateException  if translation fails or languages are unsupported
-     * @throws IllegalArgumentException if {@code text} or {@code targetLang} is invalid
+     * @throws LibreTranslateException  if the translation fails or a language is unsupported
+     * @throws IllegalArgumentException if {@code text} or {@code targetLang} is null or blank
      */
     public String translateText(String text, String targetLang, String sourceLang) throws LibreTranslateException {
-        validateInputs(text, targetLang);
-        validateLanguage(targetLang, sourceLang);
-
-        TranslationRequestBuilder builder = new TranslationRequestBuilder()
-                .addText(text)
-                .setTargetLang(targetLang)
-                .setSourceLang(sourceLang != null && !sourceLang.isBlank() ? sourceLang : null);
-
-
-        TranslationResponse response = client.translate(builder.build());
-
-        List<Translation> translations = response.getTranslations();
-
-        if (translations == null || translations.isEmpty()) {
-            logger.error("No translations returned for text: {}", text);
-            throw new LibreTranslateException("No translations returned");
-        }
-
-        String translatedText = translations.getFirst().getText();
-        logger.debug("Translated text to {}: {}", targetLang, translatedText);
-        return translatedText;
-
+        return translateAll(singleText(text), targetLang, sourceLang).getFirst();
     }
 
     /**
-     * Translates a batch of texts to the target language, optionally specifying the source language.
+     * Translates several texts in a single API call.
      *
-     * @param texts      the list of texts to translate
-     * @param targetLang the target language code (e.g., "EN", "FR")
-     * @param sourceLang the source language code (e.g., "EN", "FR"), or null for auto-detection
-     * @return a list of translated texts in the order of input texts
-     * @throws LibreTranslateException  if translation fails or languages are invalid
+     * @param texts      the texts to translate, at most {@value #MAX_BATCH_SIZE}
+     * @param targetLang the target language code (e.g. "en", "fr")
+     * @param sourceLang the source language code, or {@code null} to let the server detect it
+     * @return the translated texts, in the order of {@code texts}
+     * @throws LibreTranslateException  if the translation fails or a language is unsupported
      * @throws IllegalArgumentException if {@code texts} or {@code targetLang} is invalid
      */
-    public List<String> translateBatch(List<String> texts, String targetLang, String sourceLang) throws LibreTranslateException {
-        validateBatchInputs(texts, targetLang);
-        validateLanguage(targetLang, sourceLang);
-
-        TranslationRequestBuilder builder = new TranslationRequestBuilder()
-                .setTargetLang(targetLang)
-                .setSourceLang(sourceLang != null && !sourceLang.isBlank() ? sourceLang : null);
-
-        for (String text : texts) {
-            builder.addText(text);
-        }
-
-        TranslationResponse response = client.translate(builder.build());
-        List<Translation> translations = response.getTranslations();
-
-        if (translations == null || translations.size() != texts.size()) {
-            logger.error("Invalid translation count: expected {}, got {}", texts.size(), translations == null ? 0 : translations.size());
-            throw new LibreTranslateException("Invalid translation count");
-        }
-        List<String> translatedTexts = translations.stream().map(Translation::getText).toList();
-        logger.debug("Translated batch of {} texts to {}", texts.size(), targetLang);
-        return translatedTexts;
+    public List<String> translateBatch(List<String> texts, String targetLang, String sourceLang)
+            throws LibreTranslateException {
+        return translateAll(batch(texts), targetLang, sourceLang);
     }
 
     /**
-     * Asynchronously translates a single text to the target language with auto-detected source language.
+     * Asynchronously translates a text, letting the server detect the source language.
      *
      * @param text       the text to translate
-     * @param targetLang the target language code (e.g., "EN", "FR")
-     * @return a {@code CompletableFuture} resolving to the translated text
-     * @throws LibreTranslateException  if the target language is invalid
-     * @throws IllegalArgumentException if {@code text} or {@code targetLang} is invalid
+     * @param targetLang the target language code (e.g. "en", "fr")
+     * @return a future completing with the translated text, or failing with a
+     *         {@link LibreTranslateException} as cause
+     * @throws IllegalArgumentException if {@code text} or {@code targetLang} is null or blank
      */
-    public CompletableFuture<String> translateTextAsync(String text, String targetLang) throws LibreTranslateException {
-        return translateTextAsync(text, targetLang, Language.AUTO.getCode());
+    public CompletableFuture<String> translateTextAsync(String text, String targetLang) {
+        return translateTextAsync(text, targetLang, null);
     }
 
     /**
-     * Asynchronously translates a single text to the target language, optionally specifying the source language.
+     * Asynchronously translates a text.
      *
      * @param text       the text to translate
-     * @param targetLang the target language code (e.g., "EN", "FR")
-     * @param sourceLang the source language code (e.g., "FR"), or null for auto-detection
-     * @return a {@code CompletableFuture} resolving to the translated text
-     * @throws LibreTranslateException  if languages are invalid
-     * @throws IllegalArgumentException if {@code text} or {@code targetLang} is invalid
+     * @param targetLang the target language code (e.g. "en", "fr")
+     * @param sourceLang the source language code, or {@code null} to let the server detect it
+     * @return a future completing with the translated text, or failing with a
+     *         {@link LibreTranslateException} as cause
+     * @throws IllegalArgumentException if {@code text} or {@code targetLang} is null or blank
      */
-    public CompletableFuture<String> translateTextAsync(String text, String targetLang, String sourceLang) throws LibreTranslateException {
-        validateInputs(text, targetLang);
-        validateLanguage(targetLang, sourceLang);
-        TranslationRequestBuilder builder = new TranslationRequestBuilder()
-                .addText(text)
-                .setTargetLang(targetLang)
-                .setSourceLang(sourceLang != null && !sourceLang.isBlank() ? sourceLang : null);
-        return client.translateAsync(builder.build())
-                .thenApply(response -> {
-                    List<Translation> translations = response.getTranslations();
-                    if (translations == null || translations.isEmpty()) {
-                        logger.error("No translations returned for text: {}", text);
-                        try {
-                            logger.error("No translations returned");
-                            throw new LibreTranslateException("No translations returned");
-                        } catch (LibreTranslateException e) {
-                            logger.error(e.getMessage());
-                            throw new RuntimeException(e);
-                        }
-                    }
-                    String translatedText = translations.getFirst().getText();
-                    logger.debug("Translated text to {}: {}", targetLang, translatedText);
-                    return translatedText;
-                });
+    public CompletableFuture<String> translateTextAsync(String text, String targetLang, String sourceLang) {
+        return translateAllAsync(singleText(text), targetLang, sourceLang).thenApply(List::getFirst);
     }
 
     /**
-     * Asynchronously translates a batch of texts to the target language, optionally specifying the source language.
+     * Asynchronously translates several texts in a single API call.
      *
-     * @param texts      the list of texts to translate
-     * @param targetLang the target language code (e.g., "EN", "DE")
-     * @param sourceLang the source language code (e.g., "DE"), or null for auto-detection
-     * @return a {@code CompletableFuture} resolving to a list of translated texts
-     * @throws LibreTranslateException  if languages are invalid
+     * @param texts      the texts to translate, at most {@value #MAX_BATCH_SIZE}
+     * @param targetLang the target language code (e.g. "en", "de")
+     * @param sourceLang the source language code, or {@code null} to let the server detect it
+     * @return a future completing with the translated texts in the order of {@code texts}, or
+     *         failing with a {@link LibreTranslateException} as cause
      * @throws IllegalArgumentException if {@code texts} or {@code targetLang} is invalid
      */
-    public CompletableFuture<List<String>> translateBatchAsync(List<String> texts, String targetLang, String sourceLang) throws LibreTranslateException {
-        validateBatchInputs(texts, targetLang);
-        validateLanguage(targetLang, sourceLang);
-
-        TranslationRequestBuilder builder = new TranslationRequestBuilder()
-                .setTargetLang(targetLang)
-                .setSourceLang(sourceLang != null && !sourceLang.isBlank() ? sourceLang : null);
-
-       for (String text : texts) {
-            builder.addText(text);
-        }
-
-        return client.translateAsync(builder.build())
-                .thenApply(response -> {
-                    List<Translation> translations = response.getTranslations();
-                    if (translations == null || translations.size() != texts.size()) {
-                        logger.error("Invalid translation count: expected {}, got {}", texts.size(), translations == null ? 0 : translations.size());
-                        try {
-                            logger.error("No translations returned");
-                            throw new LibreTranslateException("Invalid translation count");
-                        } catch (LibreTranslateException e) {
-                            logger.error(e.getMessage());
-                            throw new RuntimeException(e);
-                        }
-                    }
-                    List<String> translatedTexts = translations.stream().map(Translation::getText).toList();
-                    logger.debug("Translated batch of {} texts to {}", texts.size(), targetLang);
-                    return translatedTexts;
-                })
-                .exceptionallyCompose(throwable -> {
-                    logger.error("Async batch translation failed", throwable);
-                    return CompletableFuture.failedFuture(new LibreTranslateException("Async batch translation failed", throwable.getCause()));
-                });
+    public CompletableFuture<List<String>> translateBatchAsync(List<String> texts, String targetLang,
+                                                               String sourceLang) {
+        return translateAllAsync(batch(texts), targetLang, sourceLang);
     }
 
     /**
-     * Validates input text and target language.
+     * Returns the client used to call the API.
      *
-     * @param text       the text to validate
-     * @param targetLang the target language code to validate
-     * @throws IllegalArgumentException if inputs are invalid
-     */
-    private void validateInputs(String text, String targetLang) {
-        if (text == null || text.isBlank()) {
-            logger.error(TEXT_NOT_NULL_OR_EMPTY);
-            throw new IllegalArgumentException(TEXT_NOT_NULL_OR_EMPTY);
-        }
-        if (targetLang == null || targetLang.isBlank()) {
-            logger.error(TARGET_LANG_NOT_NULL_OR_EMPTY);
-            throw new IllegalArgumentException(TARGET_LANG_NOT_NULL_OR_EMPTY);
-        }
-    }
-
-    /**
-     * Validates batch input texts and target language.
-     *
-     * @param texts      the list of texts to validate
-     * @param targetLang the target language code to validate
-     * @throws IllegalArgumentException if inputs are invalid
-     */
-    private void validateBatchInputs(List<String> texts, String targetLang) {
-        if (texts == null || texts.isEmpty()) {
-            logger.error(TEXT_BATCH_NOT_NULL_OR_EMPTY);
-            throw new IllegalArgumentException(TEXT_BATCH_NOT_NULL_OR_EMPTY);
-        }
-        if (targetLang == null || targetLang.isBlank()) {
-            logger.error(TARGET_LANG_NOT_NULL_OR_EMPTY);
-            throw new IllegalArgumentException(TARGET_LANG_NOT_NULL_OR_EMPTY);
-        }
-        if (texts.size() > MAX_BATCH_SIZE) {
-            logger.error("Batch size {} exceeds maximum: {}", texts.size(), MAX_BATCH_SIZE);
-            throw new IllegalArgumentException("Batch size exceeds maximum of " + MAX_BATCH_SIZE);
-        }
-    }
-
-    /**
-     * Validates the target and source languages using the LanguageRegistry.
-     *
-     * @param targetLang the target language code (e.g., "EN", "FR")
-     * @param sourceLang the source language code (e.g., "FR"), or null for auto-detection
-     * @throws LibreTranslateException if languages are unsupported
-     */
-    private void validateLanguage(String targetLang, String sourceLang) throws LibreTranslateException {
-        if (!languageRegistry.isSupported(TO_LOWER_CASE.apply(targetLang))) {
-            logger.error("Unsupported target language: {}", targetLang);
-            throw new LibreTranslateException("Unsupported target language: " + targetLang);
-        }
-        if (sourceLang != null && !sourceLang.isBlank() && !languageRegistry.isSupported(TO_LOWER_CASE.apply(sourceLang))) {
-            logger.error("Unsupported source language: {}", sourceLang);
-            throw new LibreTranslateException("Unsupported source language: " + sourceLang);
-        }
-    }
-
-    /**
-     * Retrieves the underlying LibreTranslate client instance.
-     *
-     * @return the LibreTranslateClient instance
+     * @return the underlying client
      */
     public LibreTranslateClient getClient() {
         return client;
     }
 
     /**
-     * Shuts down all resources associated with the LibreTranslate client.
+     * Returns the registry used to validate languages, e.g. to load the languages of the server
+     * with {@link LanguageRegistry#fetchFromApi(String)}.
+     *
+     * @return the language registry
+     */
+    public LanguageRegistry getLanguageRegistry() {
+        return languageRegistry;
+    }
+
+    /**
+     * Releases the resources of the underlying client. Equivalent to {@link #close()}.
      */
     public void shutdown() {
-        if (client instanceof LibreTranslateClientImpl impl) {
-            impl.close();
+        close();
+    }
+
+    /**
+     * Releases the resources of the underlying client.
+     */
+    @Override
+    public void close() {
+        client.close();
+    }
+
+    private List<String> translateAll(List<String> texts, String targetLang, String sourceLang)
+            throws LibreTranslateException {
+        TranslationRequest request = buildRequest(texts, targetLang, sourceLang);
+        return extractTexts(client.translate(request), texts.size());
+    }
+
+    private CompletableFuture<List<String>> translateAllAsync(List<String> texts, String targetLang,
+                                                              String sourceLang) {
+        TranslationRequest request;
+        try {
+            request = buildRequest(texts, targetLang, sourceLang);
+        } catch (LibreTranslateException e) {
+            return CompletableFuture.failedFuture(e);
         }
+        return client.translateAsync(request).thenApply(response -> {
+            try {
+                return extractTexts(response, texts.size());
+            } catch (LibreTranslateException e) {
+                throw new CompletionException(e);
+            }
+        });
+    }
+
+    private TranslationRequest buildRequest(List<String> texts, String targetLang, String sourceLang)
+            throws LibreTranslateException {
+        if (targetLang == null || targetLang.isBlank()) {
+            throw new IllegalArgumentException("Target language must not be null or empty");
+        }
+        return new TranslationRequestBuilder()
+                .addTexts(texts)
+                .setTargetLang(resolveTargetLanguage(targetLang))
+                .setSourceLang(resolveSourceLanguage(sourceLang))
+                .build();
+    }
+
+    private String resolveTargetLanguage(String targetLang) throws LibreTranslateException {
+        return languageRegistry.resolve(targetLang)
+                .filter(code -> !Language.AUTO.getCode().equals(code))
+                .orElseThrow(() -> new LibreTranslateException("Unsupported target language: " + targetLang));
+    }
+
+    private String resolveSourceLanguage(String sourceLang) throws LibreTranslateException {
+        if (sourceLang == null || sourceLang.isBlank()) {
+            return null;
+        }
+        return languageRegistry.resolve(sourceLang)
+                .orElseThrow(() -> new LibreTranslateException("Unsupported source language: " + sourceLang));
+    }
+
+    private static List<String> extractTexts(TranslationResponse response, int expectedCount)
+            throws LibreTranslateException {
+        List<Translation> translations = response.translations();
+        if (translations.size() != expectedCount) {
+            throw new LibreTranslateException("Invalid translation count: expected %d, got %d"
+                    .formatted(expectedCount, translations.size()));
+        }
+        return translations.stream().map(Translation::text).toList();
+    }
+
+    private static List<String> singleText(String text) {
+        if (text == null || text.isBlank()) {
+            throw new IllegalArgumentException("Text to translate must not be null or empty");
+        }
+        return List.of(text);
+    }
+
+    private static List<String> batch(List<String> texts) {
+        if (texts == null || texts.isEmpty()) {
+            throw new IllegalArgumentException("Text batch to translate must not be null or empty");
+        }
+        if (texts.size() > MAX_BATCH_SIZE) {
+            throw new IllegalArgumentException("Batch size exceeds maximum of " + MAX_BATCH_SIZE);
+        }
+        return texts;
     }
 }

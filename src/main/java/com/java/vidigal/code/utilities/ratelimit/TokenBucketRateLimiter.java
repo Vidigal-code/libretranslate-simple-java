@@ -1,190 +1,180 @@
 package com.java.vidigal.code.utilities.ratelimit;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * A thread-safe token bucket rate limiter with monitoring capabilities.
+ * Thread-safe token bucket rate limiter.
  * <p>
- * Limits the rate of operations (e.g., API requests) using a token bucket algorithm, where tokens
- * are refilled at a fixed rate based on the maximum requests per second. Supports dynamic updates
- * to the rate and cooldown period, optional logging when used with caching, and provides statistics
- * via {@link RateLimiterStats}. Uses a {@link ReentrantLock} for thread safety and SLF4J for logging.
+ * The bucket holds at most {@code maxRequestsPerSecond} tokens and gains one token every
+ * {@code 1 / maxRequestsPerSecond} seconds, so short bursts are allowed while the average rate
+ * stays within the limit. {@link #cooldown()} empties the bucket and suspends refilling for the
+ * configured period, which is how the client backs off after the server reports rate limiting.
  * </p>
  *
  * @author Vidigal
  */
 public class TokenBucketRateLimiter {
 
-    private static final Logger logger = LoggerFactory.getLogger(TokenBucketRateLimiter.class);
-    private static final long LOG_FREQUENCY = 100;
-    private static final String MAX_REQUESTS_POSITIVE = "Max requests per second must be positive";
-    private static final String COOLDOWN_NON_NEGATIVE = "Cooldown period must be non-negative";
-    private final AtomicLong tokens;
-    private final AtomicLong lastRefillNanos;
-    private final AtomicLong refillCount = new AtomicLong();
-    private final AtomicLong accessCount = new AtomicLong();
+    private static final long NANOS_PER_SECOND = TimeUnit.SECONDS.toNanos(1);
+
     private final ReentrantLock lock = new ReentrantLock();
-    private final Condition tokenAvailable = lock.newCondition();
-    private volatile long capacity;
-    private volatile long refillIntervalNanos;
-    private volatile long cooldownMillis;
+
+    private long capacity;
+    private long refillIntervalNanos;
+    private long cooldownNanos;
+    private long tokens;
+    private long lastRefillNanos;
+    private long refillCount;
 
     /**
-     * Constructs a new {@code TokenBucketRateLimiter} with the specified parameters.
+     * Creates a rate limiter with a full bucket.
      *
-     * @param maxRequestsPerSecond the maximum number of requests allowed per second, must be positive
-     * @param cooldownMillis       the cooldown period in milliseconds when no tokens are available, must be non-negative
-     * @throws IllegalArgumentException if {@code maxRequestsPerSecond} is not positive or {@code cooldownMillis} is negative
+     * @param maxRequestsPerSecond the maximum number of requests per second, must be positive
+     * @param cooldownMillis       the pause applied by {@link #cooldown()} in milliseconds, must not be negative
+     * @throws IllegalArgumentException if a parameter is out of range
      */
     public TokenBucketRateLimiter(long maxRequestsPerSecond, long cooldownMillis) {
-        if (maxRequestsPerSecond <= 0) {
-            logger.error(MAX_REQUESTS_POSITIVE);
-            throw new IllegalArgumentException(MAX_REQUESTS_POSITIVE);
-        }
-        if (cooldownMillis < 0) {
-            logger.error(COOLDOWN_NON_NEGATIVE);
-            throw new IllegalArgumentException(COOLDOWN_NON_NEGATIVE);
-        }
-        this.capacity = maxRequestsPerSecond;
-        this.refillIntervalNanos = 1_000_000_000L / maxRequestsPerSecond;
-        this.cooldownMillis = cooldownMillis;
-        this.tokens = new AtomicLong(maxRequestsPerSecond);
-        this.lastRefillNanos = new AtomicLong(System.nanoTime());
+        configure(maxRequestsPerSecond, cooldownMillis);
+        this.tokens = maxRequestsPerSecond;
+        this.lastRefillNanos = System.nanoTime();
     }
 
     /**
-     * Updates the rate limiter's configuration dynamically.
+     * Changes the rate and the cooldown period.
      *
-     * @param maxRequestsPerSecond the new maximum requests per second, must be positive
-     * @param cooldownMillis       the new cooldown period in milliseconds, must be non-negative
-     * @throws IllegalArgumentException if {@code maxRequestsPerSecond} is not positive or {@code cooldownMillis} is negative
+     * @param maxRequestsPerSecond the new maximum number of requests per second, must be positive
+     * @param cooldownMillis       the new cooldown period in milliseconds, must not be negative
+     * @throws IllegalArgumentException if a parameter is out of range
      */
     public void update(long maxRequestsPerSecond, long cooldownMillis) {
-        if (maxRequestsPerSecond <= 0) {
-            logger.error(MAX_REQUESTS_POSITIVE);
-            throw new IllegalArgumentException(MAX_REQUESTS_POSITIVE);
-        }
-        if (cooldownMillis < 0) {
-            logger.error(COOLDOWN_NON_NEGATIVE);
-            throw new IllegalArgumentException(COOLDOWN_NON_NEGATIVE);
-        }
         lock.lock();
         try {
-            this.capacity = maxRequestsPerSecond;
-            this.refillIntervalNanos = 1_000_000_000L / maxRequestsPerSecond;
-            this.cooldownMillis = cooldownMillis;
-            tokens.updateAndGet(current -> Math.min(current, maxRequestsPerSecond));
-            tokenAvailable.signalAll();
+            configure(maxRequestsPerSecond, cooldownMillis);
+            tokens = Math.min(tokens, capacity);
         } finally {
             lock.unlock();
         }
     }
 
     /**
-     * Acquires a token, blocking until one is available or the cooldown period expires.
+     * Takes a token, waiting until one is available.
      *
      * @throws InterruptedException if the thread is interrupted while waiting
      */
     public void acquire() throws InterruptedException {
-        lock.lock();
-        try {
-            while (true) {
-                refill();
-                long currentTokens = tokens.get();
-                if (currentTokens > 0 && tokens.compareAndSet(currentTokens, currentTokens - 1)) {
-                    if (shouldLog()) {
-                        logger.debug("Acquired token, remaining: {}", currentTokens - 1);
-                    }
-                    return;
-                }
-                boolean tokenReceived = tokenAvailable.await(cooldownMillis, TimeUnit.MILLISECONDS);
-                if (!tokenReceived && shouldLog()) {
-                    logger.debug("Cooldown period expired, retrying token acquisition");
-                }
-            }
-        } finally {
-            lock.unlock();
+        if (Thread.interrupted()) {
+            throw new InterruptedException();
+        }
+        long waitNanos = takeTokenOrGetWaitNanos();
+        while (waitNanos > 0) {
+            TimeUnit.NANOSECONDS.sleep(waitNanos);
+            waitNanos = takeTokenOrGetWaitNanos();
         }
     }
 
     /**
-     * Attempts to acquire a token without blocking.
+     * Takes a token if one is available, without waiting.
      *
-     * @return true if a token was acquired, false otherwise
+     * @return {@code true} if a token was taken
      */
     public boolean tryAcquire() {
         lock.lock();
         try {
-            refill();
-            long currentTokens = tokens.get();
-            if (currentTokens > 0 && tokens.compareAndSet(currentTokens, currentTokens - 1)) {
-                if (shouldLog()) {
-                    logger.debug("Non-blocking token acquired, remaining: {}", currentTokens - 1);
-                }
-                return true;
-            }
-            return false;
+            return takeToken();
         } finally {
             lock.unlock();
         }
     }
 
     /**
-     * Refills tokens based on elapsed time since the last refill.
+     * Empties the bucket and suspends refilling for the cooldown period.
      */
-    private void refill() {
-        long now = System.nanoTime();
-        long lastRefill = lastRefillNanos.get();
-        long elapsedNanos = now - lastRefill;
-        long tokensToAdd = elapsedNanos / refillIntervalNanos;
-        if (tokensToAdd > 0 && lastRefillNanos.compareAndSet(lastRefill, now)) {
-            tokens.updateAndGet(current -> Math.min(current + tokensToAdd, capacity));
-            refillCount.incrementAndGet();
-            if (shouldLog()) {
-                logger.debug("Refilled {} tokens, current: {}", tokensToAdd, tokens.get());
-            }
-            if (tokens.get() > 0) {
-                lock.lock();
-                try {
-                    tokenAvailable.signalAll();
-                } finally {
-                    lock.unlock();
-                }
-            }
+    public void cooldown() {
+        lock.lock();
+        try {
+            tokens = 0;
+            lastRefillNanos = System.nanoTime() + cooldownNanos;
+        } finally {
+            lock.unlock();
         }
     }
 
     /**
-     * Retrieves the current rate limiter statistics.
+     * Returns a snapshot of the limiter state.
      *
-     * @return a {@link RateLimiterStats} record with current tokens, capacity, and refill count
+     * @return the current statistics
      */
     public RateLimiterStats getStats() {
+        lock.lock();
+        try {
+            refill();
+            return new RateLimiterStats(tokens, capacity, refillCount);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void configure(long maxRequestsPerSecond, long cooldownMillis) {
+        if (maxRequestsPerSecond <= 0) {
+            throw new IllegalArgumentException("Max requests per second must be positive");
+        }
+        if (cooldownMillis < 0) {
+            throw new IllegalArgumentException("Cooldown period must be non-negative");
+        }
+        this.capacity = maxRequestsPerSecond;
+        this.refillIntervalNanos = Math.max(1, NANOS_PER_SECOND / maxRequestsPerSecond);
+        this.cooldownNanos = TimeUnit.MILLISECONDS.toNanos(cooldownMillis);
+    }
+
+    private boolean takeToken() {
         refill();
-        return new RateLimiterStats(tokens.get(), capacity, refillCount.get());
+        if (tokens == 0) {
+            return false;
+        }
+        tokens--;
+        return true;
+    }
+
+    private void refill() {
+        long now = System.nanoTime();
+        long newTokens = (now - lastRefillNanos) / refillIntervalNanos;
+        if (newTokens <= 0) {
+            return;
+        }
+        if (tokens + newTokens >= capacity) {
+            tokens = capacity;
+            lastRefillNanos = now;
+        } else {
+            tokens += newTokens;
+            lastRefillNanos += newTokens * refillIntervalNanos;
+        }
+        refillCount++;
     }
 
     /**
-     * Determines if a rate limiter operation should be logged based on access frequency.
+     * Takes a token if one is available.
      *
-     * @return true if the current access count is a multiple of {@link #LOG_FREQUENCY}
+     * @return 0 if a token was taken, otherwise the time to wait for the next token in nanoseconds
      */
-    private boolean shouldLog() {
-        return accessCount.incrementAndGet() % LOG_FREQUENCY == 0;
+    private long takeTokenOrGetWaitNanos() {
+        lock.lock();
+        try {
+            if (takeToken()) {
+                return 0;
+            }
+            return Math.max(1, lastRefillNanos + refillIntervalNanos - System.nanoTime());
+        } finally {
+            lock.unlock();
+        }
     }
 
     /**
-     * Record representing rate limiter statistics.
+     * Snapshot of the rate limiter state.
      *
-     * @param currentTokens the current number of available tokens
-     * @param capacity      the maximum number of tokens the bucket can hold
-     * @param refillCount   the number of token refill events
+     * @param currentTokens the number of tokens available
+     * @param capacity      the maximum number of tokens the bucket holds
+     * @param refillCount   how many times tokens were added to the bucket
      */
     public record RateLimiterStats(long currentTokens, long capacity, long refillCount) {
     }

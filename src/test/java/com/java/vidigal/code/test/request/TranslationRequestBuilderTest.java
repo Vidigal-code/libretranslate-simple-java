@@ -2,124 +2,111 @@ package com.java.vidigal.code.test.request;
 
 import com.java.vidigal.code.builder.TranslationRequestBuilder;
 import com.java.vidigal.code.request.TranslationRequest;
+import com.java.vidigal.code.request.TranslationResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
-import static org.junit.jupiter.api.Assertions.*;
+import java.util.ArrayList;
+import java.util.List;
 
-/**
- * Unit tests for the {@link TranslationRequestBuilder} class, verifying its functionality in
- * constructing {@link TranslationRequest} objects for the LibreTranslate translation API. Tests cover
- * building requests with single or multiple text segments, setting target and source languages,
- * and validating inputs to ensure text segments and target language are provided correctly.
- */
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
 class TranslationRequestBuilderTest {
 
-    /**
-     * Instance of {@link TranslationRequestBuilder} under test, initialized before each test.
-     */
     private TranslationRequestBuilder builder;
 
-    /**
-     * Sets up the test environment before each test. Initializes a new
-     * {@link TranslationRequestBuilder} instance for testing.
-     */
     @BeforeEach
     void setUp() {
         builder = new TranslationRequestBuilder();
     }
 
-    /**
-     * Tests building a {@link TranslationRequest} with a single text segment and a target language.
-     * Verifies that the resulting request contains the expected text, target language, and no source
-     * language.
-     */
     @Test
     void shouldBuildRequestWithSingleTextAndTargetLang() {
-        TranslationRequest request = builder
-                .addText("Hello")
-                .setTargetLang("es")
-                .build();
+        TranslationRequest request = builder.addText("Hello").setTargetLang("es").build();
 
-        assertEquals(1, request.getTextSegments().size(), "Request should contain one text segment");
-        assertEquals("Hello", request.getTextSegments().get(0), "Text segment should be 'Hello'");
-        assertEquals("es", request.getTargetLang(), "Target language should be 'es'");
-        assertNull(request.getSourceLang(), "Source language should be null");
+        assertEquals(List.of("Hello"), request.texts());
+        assertEquals("es", request.targetLang());
+        assertNull(request.sourceLang());
     }
 
-    /**
-     * Tests building a {@link TranslationRequest} with multiple text segments, a target language,
-     * and a source language. Verifies that the resulting request contains the expected texts,
-     * target language, and source language.
-     */
     @Test
     void shouldBuildRequestWithMultipleTextsAndSourceLang() {
-
         TranslationRequest request = builder
                 .addText("Hello")
-                .addText("World")
+                .addTexts(List.of("World", "!"))
                 .setTargetLang("fr")
                 .setSourceLang("en")
                 .build();
 
-        assertEquals(2, request.getTextSegments().size(), "Request should contain two text segments");
-        assertEquals("Hello", request.getTextSegments().get(0), "First text segment should be 'Hello'");
-        assertEquals("World", request.getTextSegments().get(1), "Second text segment should be 'World'");
-        assertEquals("fr", request.getTargetLang(), "Target language should be 'fr'");
-        assertEquals("en", request.getSourceLang(), "Source language should be 'en'");
+        assertEquals(new TranslationRequest(List.of("Hello", "World", "!"), "fr", "en"), request);
     }
 
-    /**
-     * Tests that building a {@link TranslationRequest} without any text segments throws an
-     * {@link IllegalStateException}. Verifies that the exception message indicates the requirement
-     * for non-empty text.
-     */
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = " ")
+    void shouldRejectMissingText(String text) {
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, () -> builder.addText(text));
+
+        assertEquals("Text cannot be null or empty", exception.getMessage());
+    }
+
     @Test
-    void shouldThrowExceptionWhenTextIsEmpty() {
+    void shouldRejectTextLongerThanTheLimit() {
+        String limit = "a".repeat(TranslationRequestBuilder.MAX_TEXT_LENGTH);
+        String tooLong = limit + "a";
+
+        builder.addText(limit);
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, () -> builder.addText(tooLong));
+
+        assertEquals("Text length exceeds maximum of 10000 characters", exception.getMessage());
+    }
+
+    @Test
+    void shouldRequireAtLeastOneText() {
         builder.setTargetLang("fr");
 
-        IllegalStateException exception = assertThrows(
-                IllegalStateException.class,
-                builder::build,
-                "Expected IllegalStateException for empty text segments"
-        );
-        assertEquals("Text cannot be empty", exception.getMessage(),
-                "Exception message should indicate empty text");
+        IllegalStateException exception = assertThrows(IllegalStateException.class, builder::build);
+
+        assertEquals("Text cannot be empty", exception.getMessage());
     }
 
-    /**
-     * Tests that building a {@link TranslationRequest} with a null target language throws an
-     * {@link IllegalStateException}. Verifies that the exception message indicates the requirement
-     * for a non-null target language.
-     */
-    @Test
-    void shouldThrowExceptionWhenTargetLangIsNull() {
-        builder.addText("Test");
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = " ")
+    void shouldRequireTargetLang(String targetLang) {
+        builder.addText("Test").setTargetLang(targetLang);
 
-        IllegalStateException exception = assertThrows(
-                IllegalStateException.class,
-                builder::build,
-                "Expected IllegalStateException for null target language"
-        );
-        assertEquals("Target language cannot be null or empty", exception.getMessage(),
-                "Exception message should indicate null or empty target language");
+        IllegalStateException exception = assertThrows(IllegalStateException.class, builder::build);
+
+        assertEquals("Target language cannot be null or empty", exception.getMessage());
     }
 
-    /**
-     * Tests that building a {@link TranslationRequest} with a blank target language throws an
-     * {@link IllegalStateException}. Verifies that the exception message indicates the requirement
-     * for a non-empty target language.
-     */
     @Test
-    void shouldThrowExceptionWhenTargetLangIsBlank() {
-        builder.addText("Test").setTargetLang(" ");
+    void requestShouldValidateItsComponents() {
+        List<String> noTexts = List.of();
+        List<String> texts = List.of("Hello");
 
-        IllegalStateException exception = assertThrows(
-                IllegalStateException.class,
-                builder::build,
-                "Expected IllegalStateException for blank target language"
-        );
-        assertEquals("Target language cannot be null or empty", exception.getMessage(),
-                "Exception message should indicate null or empty target language");
+        assertThrows(IllegalArgumentException.class, () -> new TranslationRequest(noTexts, "es", null));
+        assertThrows(IllegalArgumentException.class, () -> new TranslationRequest(texts, " ", null));
+        assertThrows(NullPointerException.class, () -> new TranslationRequest(null, "es", null));
+        assertThrows(NullPointerException.class, () -> new TranslationRequest(texts, null, null));
+    }
+
+    @Test
+    void requestAndResponseShouldNotShareMutableState() {
+        List<String> texts = new ArrayList<>(List.of("Hello"));
+        TranslationRequest request = new TranslationRequest(texts, "es", null);
+
+        texts.add("World");
+
+        List<String> requestTexts = request.texts();
+        assertEquals(List.of("Hello"), requestTexts);
+        assertThrows(UnsupportedOperationException.class, () -> requestTexts.add("World"));
+        assertThrows(NullPointerException.class, () -> new TranslationResponse(null));
     }
 }

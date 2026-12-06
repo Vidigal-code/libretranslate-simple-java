@@ -2,352 +2,226 @@
 
 ## Overview
 
-Java library for fast and reliable integration with the [LibreTranslate translation API](https://libretranslate.com/). Includes synchronous/asynchronous translation, batch processing, language checks, rate limiting and circuit breaker. Built for scalability and ease of use (JDK 21+).
-The library is organized into modular packages, each handling specific functionalities:
+Java library for fast and reliable integration with the [LibreTranslate translation API](https://libretranslate.com/). Includes synchronous/asynchronous translation, batch processing, language checks, rate limiting, retries and a circuit breaker. Built for scalability and ease of use (JDK 25+).
 
-- `com.java.vidigal.code`: Core plugin and main entry point.
-- `com.java.vidigal.code.builder`: Fluent builder for creating translation requests.
-- `com.java.vidigal.code.client`: Client interface and implementation for API communication.
-- `com.java.vidigal.code.exception`: Custom exception classes for clear error handling.
-- `com.java.vidigal.code.language`: Language management and validation.
-- `com.java.vidigal.code.request`: Data models for translation requests and responses.
-- `com.java.vidigal.code.utilities.config`: Flexible configuration management.
-- `com.java.vidigal.code.utilities.ratelimit`: Token bucket-based rate limiting.
-- `com.java.vidigal.code.test`: Comprehensive unit and integration tests.
+The library is organized into modular packages:
+
+- `com.java.vidigal.code`: `LibreTranslatePlugin`, the facade and main entry point.
+- `com.java.vidigal.code.builder`: Fluent builder for translation requests.
+- `com.java.vidigal.code.client`: Client interface, HTTP implementation, circuit breaker and statistics.
+- `com.java.vidigal.code.exception`: Exception hierarchy.
+- `com.java.vidigal.code.language`: Language enum and registry.
+- `com.java.vidigal.code.request`: Request and response records.
+- `com.java.vidigal.code.utilities.config`: Configuration and retry strategies.
+- `com.java.vidigal.code.utilities.ratelimit`: Token bucket rate limiter.
 
 ## Key Features
 
-- **Synchronous and Asynchronous Translations**: Supports blocking and non-blocking operations using `CompletableFuture` with virtual threads for superior concurrency.
-- **Batch Processing**: Translates multiple texts in a single API call for maximum efficiency.
-- **Language Validation**: Validates source and target languages against a dynamic registry that can be updated from the LibreTranslate API.
-- **High-Performance Caching**: Thread-safe cache with configurable TTL, highly efficient **O(1) LRU eviction**, and optional persistent storage using JSON.
-- **Rate Limiting**: A robust token bucket algorithm to enforce API request limits and prevent `429` errors.
-- **Retry Mechanism**: Automatic retries for transient errors (HTTP 429, 500, 502, 503) with configurable exponential backoff.
-- **Circuit Breaker**: Protects your application from repeated failures by temporarily halting requests to an unhealthy API.
-- **Clear Exception Handling**: A modular exception hierarchy with `LibreTranslateException` and `LibreTranslateApiException` for client and API errors.
-- **Comprehensive Documentation**: Javadoc for all public methods in `LibreTranslateConfig` to enhance IDE usability and developer experience.
-
-## Components
-
-### LibreTranslateConfig
-
-- **Purpose**: The main entry point and facade for interacting with the LibreTranslate API.
-- **Key Methods**:
-  - `translateText(String text, String targetLang)`: Translates a single text synchronously.
-  - `translateTextAsync(String text, String targetLang)`: Translates a single text asynchronously.
-  - `translateBatch(List<String> texts, String targetLang, String sourceLang)`: Translates a batch of texts synchronously.
-  - `translateBatchAsync(List<String> texts, String targetLang, String sourceLang)`: Translates a batch of texts asynchronously.
-  - `shutdown()`: Closes all underlying resources (HTTP client, thread pools, cache cleanup threads).
-  - **Javadoc**: Fully documented for developer convenience.
-
-### LibreTranslateClient and LibreTranslateClientImpl
-
-- **Purpose**: Manages all HTTP communication with the LibreTranslate API.
-- **Features**:
-  - Uses `java.net.http.HttpClient` with HTTP/2 support.
- 
-### LanguageRegistry
-
-- **Purpose**: Manages and validates language codes.
-- **Features**:
-  - Pre-populated with common languages from the `Language` enum.
-  - Supports dynamic fetching of supported languages directly from the LibreTranslate API.
-  - Allows adding/removing custom languages and resetting to defaults.
-
-### TranslationRequestBuilder
-
-- **Purpose**: Constructs `TranslationRequest` objects safely.
-- **Features**:
-  - Fluent API for setting texts and source/target languages.
-  - Validates inputs to prevent invalid requests before they are sent.
-
-
-### LibreTranslateConfig and LibreTranslateConfigBuilder
-
-- **Purpose**: Manages all client configuration settings.
-- **Features**:
-  - Configurable API URL, auth key, timeouts, retries, rate limits.
-  - Fluent builder pattern with strict input validation.
-  - Supports loading configuration from system properties or environment variables.
-
-### TokenBucketRateLimiter
-
-- **Purpose**: Controls the rate of API requests to respect usage limits.
-- **Features**:
-  - A thread-safe, high-performance token bucket algorithm.
-  - Configurable bucket capacity (requests per second) and cooldown period.
-
-### Exception Handling
-
-- **LibreTranslateException**: Base exception for client-side errors (e.g., configuration issues, interruptions).
-- **LibreTranslateApiException**: Handles API-specific errors and includes the HTTP status code.
-- **Package**: `com.java.vidigal.code.exception` for modularity.
+- **Synchronous and Asynchronous Translations**: Blocking calls or `CompletableFuture` running on virtual threads.
+- **Batch Processing**: Translates up to 50 texts in a single API call.
+- **Language Validation**: Validates source and target languages against a registry that can be loaded from the server (`GET /languages`). Codes are case-insensitive and sent as the server spells them (`PT-br` becomes `pt-BR`).
+- **Rate Limiting**: Token bucket limiting requests per second, with a cooldown after the server answers HTTP 429.
+- **Retry Mechanism**: Automatic retries for transient errors (I/O errors and HTTP 429, 500, 502, 503, 504) with configurable exponential backoff.
+- **Circuit Breaker**: Stops calling an unhealthy server after consecutive failures and probes it again after a timeout.
+- **Statistics**: Success/failure counters, average latency and failures per error type.
+- **Clear Exception Handling**: `LibreTranslateException` for client errors and `LibreTranslateApiException` (with the HTTP status code) for errors returned by the API.
 
 ## Setup
 
 ### Prerequisites
 
-- **Java Version**: **Java 21 or later** (due to the use of virtual threads and other modern features).
-- **Dependencies**:
-  - Jackson (`com.fasterxml.jackson.core`) for JSON processing.
-  - SLF4J (`org.slf4j`) for logging.
-  - JUnit 5 and Mockito for testing.
-- **Environment Variable**: Set `LIBRETRANSLATE_API_KEY` to run the integration tests.
+- **Java 25 or later**.
+- **Dependencies**: [Jackson 3](https://github.com/FasterXML/jackson) for JSON and [SLF4J 2](https://www.slf4j.org/) for logging. Add an SLF4J binding (Logback, `slf4j-simple`, ...) to your application to see the logs.
 
-### Maven Dependencies
+### Installation
 
-Add the following to your `pom.xml`:
+Build and install the library into your local Maven repository:
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
-  <modelVersion>4.0.0</modelVersion>
-
-  <groupId>com.java.vidigal.code</groupId>
-  <artifactId>libretranslate-simple-java</artifactId>
-  <version>1.0</version>
-
-  <properties>
-    <maven.compiler.source>21</maven.compiler.source>
-    <maven.compiler.target>21</maven.compiler.target>
-    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-  </properties>
-
-  <build>
-    <plugins>
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-surefire-plugin</artifactId>
-        <version>3.2.5</version>
-        <configuration>
-          <argLine>-XX:+EnableDynamicAgentLoading</argLine>
-          <excludes>
-          </excludes>
-        </configuration>
-      </plugin>
-      <plugin>
-        <groupId>org.jacoco</groupId>
-        <artifactId>jacoco-maven-plugin</artifactId>
-        <version>0.8.12</version>
-        <executions>
-          <execution>
-            <goals>
-              <goal>prepare-agent</goal>
-            </goals>
-          </execution>
-          <execution>
-            <id>report</id>
-            <phase>test</phase>
-            <goals>
-              <goal>report</goal>
-            </goals>
-          </execution>
-        </executions>
-      </plugin>
-    </plugins>
-  </build>
-
-  <profiles>
-    <profile>
-      <id>integration-tests</id>
-      <build>
-        <plugins>
-          <plugin>
-            <groupId>org.apache.maven.plugins</groupId>
-            <artifactId>maven-surefire-plugin</artifactId>
-            <configuration>
-              <excludes>
-                <!-- No excludes for integration tests -->
-              </excludes>
-            </configuration>
-          </plugin>
-        </plugins>
-      </build>
-    </profile>
-  </profiles>
-
-  <dependencies>
-    <!-- Jackson for JSON -->
-    <dependency>
-      <groupId>com.fasterxml.jackson.core</groupId>
-      <artifactId>jackson-databind</artifactId>
-      <version>2.17.2</version>
-    </dependency>
-    <!-- SLF4J API -->
-    <dependency>
-      <groupId>org.slf4j</groupId>
-      <artifactId>slf4j-api</artifactId>
-      <version>2.0.9</version>
-    </dependency>
-    <!-- SLF4J Simple Binding (for test execution) -->
-    <dependency>
-      <groupId>org.slf4j</groupId>
-      <artifactId>slf4j-simple</artifactId>
-      <version>2.0.9</version>
-      <scope>test</scope>
-    </dependency>
-    <!-- JUnit 5 -->
-    <dependency>
-      <groupId>org.junit.jupiter</groupId>
-      <artifactId>junit-jupiter</artifactId>
-      <version>5.10.2</version>
-      <scope>test</scope>
-    </dependency>
-    <!-- Mockito for mocking -->
-    <dependency>
-      <groupId>org.mockito</groupId>
-      <artifactId>mockito-core</artifactId>
-      <version>5.12.0</version>
-      <scope>test</scope>
-    </dependency>
-    <!-- Mockito JUnit 5 extension -->
-    <dependency>
-      <groupId>org.mockito</groupId>
-      <artifactId>mockito-junit-jupiter</artifactId>
-      <version>5.12.0</version>
-      <scope>test</scope>
-    </dependency>
-  </dependencies>
-</project>
+```bash
+mvn install
 ```
 
-### LibreTranslate API Key
+Then add it to your `pom.xml`:
 
-Obtain an API key from [LibreTranslate](https://www.libretranslate.com/). The library supports both free and pro API endpoints:
+```xml
+<dependency>
+    <groupId>com.java.vidigal.code</groupId>
+    <artifactId>libretranslate-simple-java</artifactId>
+    <version>2.0.0</version>
+</dependency>
+```
 
-- **API**: `https://translate.fedilab.app/translate`
-- **API KEY**: `unknown`
+### LibreTranslate server and API key
+
+Use the hosted service at [libretranslate.com](https://libretranslate.com/) (requires an API key), any public mirror, or [your own instance](https://github.com/LibreTranslate/LibreTranslate). The library expects the URL of the **translate endpoint**, for example `https://libretranslate.com/translate` or `http://localhost:5000/translate`. The API key is optional: servers that do not require one need none.
+
+Never hardcode the API key; load it from an environment variable or a secret manager.
 
 ## Usage
 
 ### Basic Translation
 
+`LibreTranslatePlugin` is `AutoCloseable`; use try-with-resources or call `shutdown()` when you are done.
+
 ```java
-// Remember to call shutdown() when you are done.
-LibreTranslatePlugin plugin = new LibreTranslatePlugin("https://translate.fedilab.app/translate", "unknown");
-try {
-    String result = plugin.translateText("Hello, world!", "fr");
-    System.out.println(result); // Output: Bonjour, le monde !
-} catch (LibreTranslateException | InterruptedException e) {
+try (LibreTranslatePlugin plugin = new LibreTranslatePlugin(
+        "https://libretranslate.com/translate", System.getenv("LIBRETRANSLATE_AUTH_KEY"))) {
+    String result = plugin.translateText("Hello, world!", "fr");        // source language detected by the server
+    String fromEnglish = plugin.translateText("Hello, world!", "fr", "en");
+    System.out.println(result); // Bonjour le monde !
+} catch (LibreTranslateException e) {
+    // LibreTranslateApiException (a subclass) carries the HTTP status code returned by the API
     e.printStackTrace();
-} finally {
-    plugin.shutdown();
 }
 ```
+
+For a server without API key: `new LibreTranslatePlugin("http://localhost:5000/translate")`.
 
 ### Asynchronous Translation
 
 ```java
-LibreTranslatePlugin plugin = new LibreTranslatePlugin("https://translate.fedilab.app/translate", "unknown");
-try {
+try (LibreTranslatePlugin plugin = new LibreTranslatePlugin("http://localhost:5000/translate")) {
     plugin.translateTextAsync("Hello, world!", "fr")
-        .thenAccept(result -> System.out.println(result)) // Output: Bonjour, le monde !
-        .join(); // Wait for the async task to complete
-} finally {
-    plugin.shutdown();
+            .thenAccept(System.out::println)
+            .exceptionally(error -> {
+                // error.getCause() is a LibreTranslateException
+                System.err.println(error.getCause().getMessage());
+                return null;
+            })
+            .join();
 }
 ```
+
+Invalid arguments (blank text, missing target language, oversized batch) throw `IllegalArgumentException` immediately; every other failure completes the future exceptionally.
 
 ### Batch Translation
 
 ```java
-LibreTranslatePlugin plugin = new LibreTranslatePlugin("https://translate.fedilab.app/translate", "unknown");
-try {
-    List<String> texts = List.of("Hello", "World");
-    List<String> results = plugin.translateBatch(texts, "es", "en");
-    System.out.println(results); // Output: [Hola, Mundo]
-} catch (LibreTranslateException | InterruptedException e) {
+try (LibreTranslatePlugin plugin = new LibreTranslatePlugin("http://localhost:5000/translate")) {
+    List<String> results = plugin.translateBatch(List.of("Hello", "World"), "es", "en");
+    System.out.println(results); // [Hola, Mundo]
+} catch (LibreTranslateException e) {
     e.printStackTrace();
-} finally {
-    plugin.shutdown();
 }
 ```
 
-### Custom Configuration 
+### Custom Configuration
 
 ```java
 LibreTranslateConfig config = LibreTranslateConfig.builder()
-    .apiUrl("https://translate.fedilab.app/translate")
-    .authKey("unknown")
-    .connectionTimeout(5000)
-    .socketTimeout(10000)
-    .maxRequestsPerSecond(10)
-    .maxRetries(3)
-    .enableRetry(true)
-    .cacheTtlMillis(3_600_000) // 1 hour
-    .build();
+        .apiUrl("https://libretranslate.com/translate")
+        .apiKey(System.getenv("LIBRETRANSLATE_AUTH_KEY"))
+        .connectionTimeout(5_000)
+        .socketTimeout(10_000)
+        .maxRequestsPerSecond(10)
+        .rateLimitCooldown(5_000)
+        .enableRetry(true)
+        .maxRetries(3)
+        .retryStrategy(new ExponentialBackoffStrategy(1_000, 2.0, 30_000))
+        .circuitBreakerFailureThreshold(5)
+        .circuitBreakerResetTimeout(30_000)
+        .build();
 
-LibreTranslateConfig plugin = new LibreTranslateConfig(config);
-// ... use the plugin ...
-plugin.shutdown();
+try (LibreTranslatePlugin plugin = new LibreTranslatePlugin(config)) {
+    // ... use the plugin ...
+}
 ```
+
+`RetryStrategy` is a functional interface, so a custom strategy can be a lambda: `.retryStrategy(attempt -> 500L * attempt)`.
 
 ### Configuration via Properties/Environment Variables
 
-Load configuration automatically from system properties or environment variables.
-
 ```java
-// Requires LIBRETRANSLATE_API_URL and LIBRETRANSLATE_AUTH_KEY to be set
+// Requires libretranslate.api.url (system property) or LIBRETRANSLATE_API_URL (environment variable)
 LibreTranslateConfig config = LibreTranslateConfig.fromProperties();
-LibreTranslateConfig plugin = new LibreTranslateConfig(config);
-// ... use the plugin ...
-plugin.shutdown();
 ```
-
-Example environment variables:
 
 ```bash
-export LIBRETRANSLATE_API_URL="https://translate.fedilab.app/translate"
-export LIBRETRANSLATE_AUTH_KEY="unknown"
+export LIBRETRANSLATE_API_URL="https://libretranslate.com/translate"
+export LIBRETRANSLATE_AUTH_KEY="your-api-key"
 ```
 
-System properties use the prefix `libretranslate.` (e.g., `libretranslate.api.url`). Environment variables use uppercase with underscores (e.g., `LIBRETRANSLATE_API_URL`).
+System properties use the prefix `libretranslate.` (e.g. `libretranslate.api.url`) and take precedence over environment variables, which use upper case and underscores (e.g. `LIBRETRANSLATE_API_URL`). Supported keys: `api.url`, `auth.key`, `connection.timeout`, `socket.timeout`, `max.requests.per.second`, `max.retries`, `rate.limit.cooldown`, `retry.enabled`, `closed.thread.auto`, `circuit.breaker.failure.threshold`, `circuit.breaker.reset.timeout`.
+
+### Languages
+
+The plugin validates languages against a `LanguageRegistry` preloaded with the `Language` enum. Load the languages actually installed on your server, or add codes manually:
+
+```java
+LanguageRegistry registry = plugin.getLanguageRegistry();
+registry.fetchFromApi("https://libretranslate.com").join(); // true if the list was loaded
+registry.addLanguage("tlh");
+```
+
+### Using the Client Directly
+
+```java
+try (LibreTranslateClientImpl client = new LibreTranslateClientImpl(config)) {
+    TranslationRequest request = new TranslationRequestBuilder()
+            .addText("Hello")
+            .setTargetLang("es")
+            .build();
+    TranslationResponse response = client.translate(request);
+    Translation translation = response.translations().getFirst();
+    System.out.println(translation.text() + " (detected: " + translation.detectedSourceLanguage() + ")");
+
+    ClientStats stats = client.getStats();
+    System.out.println(stats.successCount() + " ok, " + stats.failureCount() + " failed");
+}
+```
+
+A custom `java.net.http.HttpClient` (proxy, TLS, executor) can be supplied with `new LibreTranslateClientImpl(config, httpClient)`; it stays owned by the caller.
+
+## Configuration Options
+
+| Option                           | Description                                                    | Default                          |
+|----------------------------------|----------------------------------------------------------------|----------------------------------|
+| `apiUrl`                         | URL of the translate endpoint                                  | None (required)                  |
+| `apiKey`                         | API key sent as `api_key`                                      | None (optional)                  |
+| `connectionTimeout`              | HTTP connection timeout (ms), 100 - 30,000                     | 5000                             |
+| `socketTimeout`                  | Response timeout of a request (ms), 100 - 60,000               | 10000                            |
+| `maxRequestsPerSecond`           | Maximum requests per second, 1 - 100                           | 10                               |
+| `rateLimitCooldown`              | Pause of all requests after an HTTP 429 (ms), 0 - 60,000       | 5000                             |
+| `enableRetry`                    | Enable/disable retries for transient errors                    | true                             |
+| `maxRetries`                     | Maximum retries for transient errors, 0 - 5                    | 3                                |
+| `retryStrategy`                  | Delay between retries                                          | Exponential: 1 s, x2, max 30 s   |
+| `circuitBreakerFailureThreshold` | Consecutive failures that open the circuit breaker, 1 - 100    | 5                                |
+| `circuitBreakerResetTimeout`     | Time the circuit breaker stays open (ms), 0 - 600,000          | 30000                            |
+| `closedThreadAuto`               | Close the client automatically on JVM shutdown                 | false                            |
+
+**Warning**: Use `closedThreadAuto` only in standalone applications. In managed environments (e.g., Spring Boot, Jakarta EE) close the plugin through the container lifecycle instead.
 
 ## Testing
 
-The library includes a comprehensive test suite under `src/test/java/com/java/vidigal/code/test`.
-
-### Running Tests
-
-- **Unit Tests** (fast, no network required):
+- **Unit tests** (no network required; HTTP is exercised against a local in-process server):
   ```bash
   mvn test
   ```
 
-- **Integration Tests** (requires a live API key):
+- **Integration tests** (call a real LibreTranslate server):
   ```bash
-  # Set your API key first
-  export LIBRETRANSLATE_API_KEY="unknown"
+  export LIBRETRANSLATE_API_URL="http://localhost:5000/translate"
+  export LIBRETRANSLATE_AUTH_KEY="your-api-key"   # only if the server requires a key
   mvn test -Pintegration-tests
   ```
 
-## Configuration Options
+`mvn verify` also writes the JaCoCo coverage report to `target/site/jacoco`.
 
-| Option                  | Description                                       | Default             |
-|-------------------------|---------------------------------------------------|---------------------|
-| `apiUrl`                | LibreTranslate API endpoint URL                   | None (required)     |
-| `apiKey`                | API authentication key                            | None (required)     |
-| `connectionTimeout`     | HTTP connection timeout (ms)                      | 5000                |
-| `socketTimeout`         | HTTP socket timeout (ms)                          | 10000               |
-| `maxRequestsPerSecond`  | Maximum API requests per second for rate limiting | 10                  |
-| `maxRetries`            | Maximum retry attempts for transient errors       | 3                   |
-| `rateLimitCooldown`     | Rate limiter cooldown period (ms)                 | 5000                |
-| `enableRetry`           | Enable/disable retries for transient errors       | true                |
-| `closedThreadAuto`      | To enable auto-closure                            | false               |
-| `cacheTtlMillis`        | Cache entry Time-To-Live (ms)                     | 3,600,000 (1 hour)  |
-| `cleanupIntervalMillis` | Cache cleanup interval (ms)                       | 1,800,000 (30 mins) |
-| `trackInstances`        | Auto-shutdown via JVM hook                        | false               |
+## Upgrading from 1.0
 
-**Warning**: Use `trackInstances` with caution in managed environments (e.g., Spring Boot, Jakarta EE), as it may conflict with the container's lifecycle. Prefer manual `plugin.shutdown()` in such cases.
-
-
+- Java 25 and Jackson 3 (`tools.jackson`) are now required.
+- `Translation`, `TranslationRequest` and `TranslationResponse` are records: use `text()`, `texts()`, `translations()`, ... instead of the former getters.
+- Asynchronous methods no longer declare `LibreTranslateException`; unsupported languages complete the future exceptionally.
+- API errors are thrown as `LibreTranslateApiException` instead of being wrapped in a generic `LibreTranslateException`.
+- The constructors taking a Jackson `ObjectMapper` were removed; `LanguageRegistry.fetchFromApi` takes only the server URL.
+- Removed options that had no effect: `cacheTtlMillis`, `cleanupIntervalMillis` and `trackInstances` (`closedThreadAuto` alone now registers the JVM shutdown hook).
+- `Language.ALBANESE` was renamed to `Language.ALBANIAN`, and the enum now covers the languages currently offered by LibreTranslate.
+- `rateLimitCooldown` now applies after the server answers HTTP 429; an exhausted token bucket only waits for the next token.
 
 ## Notes
 
-- **Shutdown**: **Always call `plugin.shutdown()`** to release resources like thread pools and prevent memory leaks, especially in long-running applications.
-- **Virtual Threads**: The use of Java 21 virtual threads makes this library highly scalable for I/O-bound tasks like API calls.
+- **Shutdown**: Always close the plugin (try-with-resources or `shutdown()`) to release its threads and HTTP connections.
+- **Thread safety**: `LibreTranslatePlugin`, `LibreTranslateClientImpl` and `LanguageRegistry` are thread-safe and meant to be shared.
 
 ## Contributing
 
@@ -364,8 +238,6 @@ See the [LICENSE](https://github.com/Vidigal-code/libretranslate-simple-java/blo
 
 - **Creator**: Kauan Vidigal
 - **Translation API**: [LibreTranslate](https://www.libretranslate.com/)
-- **Contributions**: Contributions are welcome! Feel free to fork the repository, open an issue, or submit a pull
-  request for improvements or new features.
 
 ## Links
 

@@ -1,24 +1,30 @@
 package com.java.vidigal.code.exception;
 
+import java.io.Serial;
+
 /**
- * Base exception for errors in the LibreTranslate client, such as network issues or API failures.
+ * Base exception for errors raised by the LibreTranslate client, such as network failures,
+ * invalid responses or unsupported languages.
  */
 public class LibreTranslateException extends Exception {
 
+    @Serial
+    private static final long serialVersionUID = 1L;
+
     /**
-     * Constructs a new LibreTranslateException with the specified message.
+     * Creates an exception with the given message.
      *
-     * @param message The detail message.
+     * @param message the detail message
      */
     public LibreTranslateException(String message) {
         super(message);
     }
 
     /**
-     * Constructs a new LibreTranslateException with the specified message and cause.
+     * Creates an exception with the given message and cause.
      *
-     * @param message The detail message.
-     * @param cause   The cause of the exception.
+     * @param message the detail message
+     * @param cause   the underlying cause
      */
     public LibreTranslateException(String message, Throwable cause) {
         super(message, cause);

@@ -1,173 +1,178 @@
 package com.java.vidigal.code.test.config;
 
+import com.java.vidigal.code.utilities.config.ExponentialBackoffStrategy;
 import com.java.vidigal.code.utilities.config.LibreTranslateConfig;
 import com.java.vidigal.code.utilities.config.LibreTranslateConfigBuilder;
+import com.java.vidigal.code.utilities.config.RetryStrategy;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * Unit tests for the {@link LibreTranslateConfigBuilder} class, verifying its ability to construct
- * {@link LibreTranslateConfig} objects with specified settings, apply default values, and enforce
- * validation rules for configuration parameters. Tests cover valid configurations, default
- * values, and exception handling for invalid inputs.
- */
 class LibreTranslateConfigBuilderTest {
 
-    /**
-     * Tests the construction of a {@link LibreTranslateConfig} object with all settings explicitly
-     * specified using the {@link LibreTranslateConfigBuilder}. Verifies that all configured values
-     * are correctly set in the resulting configuration object.
-     */
-    @Test
-    void shouldBuildValidConfigWithAllSettings() {
+    private static final String API_URL = "https://libretranslate.example/translate";
 
-        LibreTranslateConfig config = LibreTranslateConfig.builder()
-                .apiUrl("https://translate.fedilab.app/translate")
-                .apiKey("your-api-key:fx")
-                .connectionTimeout(5000)
-                .socketTimeout(10000)
-                .maxRequestsPerSecond(10)
-                .maxRetries(3)
-                .rateLimitCooldown(5000)
-                .enableRetry(true)
-                .closedThreadAuto(true)
-                .cacheTtlMillis(3600000)
-                .cleanupIntervalMillis(1800000)
-                .build();
-
-        assertEquals("https://translate.fedilab.app/translate", config.getApiUrl(), "API URL should match the specified value");
-        assertEquals("your-api-key:fx", config.getApiKey(), "Auth key should match the specified value");
-        assertEquals(5000, config.getConnectionTimeout(), "Connection timeout should be 5000 ms");
-        assertEquals(10000, config.getSocketTimeout(), "Socket timeout should be 10000 ms");
-        assertEquals(10, config.getMaxRequestsPerSecond(), "Max requests per second should be 10");
-        assertEquals(3, config.getMaxRetries(), "Max retries should be 3");
-        assertEquals(5000, config.getRateLimitCooldown(), "Rate limit cooldown should be 5000 ms");
-        assertTrue(config.isRetryEnabled(), "Retry should be enabled");
-        assertTrue(config.isClosedThreadAuto(), "Closed thread auto should be enabled");
-        assertEquals(3600000, config.getCacheTtlMillis(), "Cache TTL should be 3600000 ms");
-        assertEquals(1800000, config.getCleanupIntervalMillis(), "Cleanup interval should be 1800000 ms");
+    private static LibreTranslateConfigBuilder builder() {
+        return LibreTranslateConfig.builder().apiUrl(API_URL);
     }
 
-    /**
-     * Tests the construction of a {@link LibreTranslateConfig} object with only required settings
-     * (API URL and auth key) specified. Verifies that default values are correctly applied
-     * for all unspecified settings in the resulting configuration object.
-     */
+    @Test
+    void shouldBuildConfigWithAllSettings() {
+        RetryStrategy retryStrategy = attempt -> 42;
+
+        LibreTranslateConfig config = new LibreTranslateConfigBuilder()
+                .apiUrl(API_URL)
+                .apiKey("your-api-key")
+                .connectionTimeout(1_000)
+                .socketTimeout(2_000)
+                .maxRequestsPerSecond(20)
+                .maxRetries(5)
+                .rateLimitCooldown(3_000)
+                .enableRetry(false)
+                .retryStrategy(retryStrategy)
+                .closedThreadAuto(true)
+                .circuitBreakerFailureThreshold(7)
+                .circuitBreakerResetTimeout(8_000)
+                .build();
+
+        assertEquals(API_URL, config.getApiUrl());
+        assertEquals("your-api-key", config.getApiKey());
+        assertEquals(1_000, config.getConnectionTimeout());
+        assertEquals(2_000, config.getSocketTimeout());
+        assertEquals(20, config.getMaxRequestsPerSecond());
+        assertEquals(5, config.getMaxRetries());
+        assertEquals(3_000, config.getRateLimitCooldown());
+        assertFalse(config.isRetryEnabled());
+        assertSame(retryStrategy, config.getRetryStrategy());
+        assertTrue(config.isClosedThreadAuto());
+        assertEquals(7, config.getCircuitBreakerFailureThreshold());
+        assertEquals(8_000, config.getCircuitBreakerResetTimeout());
+    }
+
     @Test
     void shouldUseDefaultValuesWhenNotSpecified() {
+        LibreTranslateConfig config = builder().build();
 
-        LibreTranslateConfig config = LibreTranslateConfig.builder()
-                .apiUrl("https://translate.fedilab.app/translate")
-                .apiKey("test-key")
-                .build();
-
-        assertEquals(5000, config.getConnectionTimeout(), "Default connection timeout should be 5000 ms");
-        assertEquals(10000, config.getSocketTimeout(), "Default socket timeout should be 10000 ms");
-        assertEquals(10, config.getMaxRequestsPerSecond(), "Default max requests per second should be 10");
-        assertEquals(3, config.getMaxRetries(), "Default max retries should be 3");
-        assertEquals(5000, config.getRateLimitCooldown(), "Default rate limit cooldown should be 5000 ms");
-        assertTrue(config.isRetryEnabled(), "Default retry should be enabled");
-        assertFalse(config.isClosedThreadAuto(), "Default closed thread auto should be disabled");
-        assertEquals(3600000, config.getCacheTtlMillis(), "Default cache TTL should be 3600000 ms");
-        assertEquals(1800000, config.getCleanupIntervalMillis(), "Default cleanup interval should be 1800000 ms");
+        assertNull(config.getApiKey(), "The API key is optional");
+        assertEquals(5_000, config.getConnectionTimeout());
+        assertEquals(10_000, config.getSocketTimeout());
+        assertEquals(10, config.getMaxRequestsPerSecond());
+        assertEquals(3, config.getMaxRetries());
+        assertEquals(5_000, config.getRateLimitCooldown());
+        assertTrue(config.isRetryEnabled());
+        assertInstanceOf(ExponentialBackoffStrategy.class, config.getRetryStrategy());
+        assertFalse(config.isClosedThreadAuto());
+        assertEquals(5, config.getCircuitBreakerFailureThreshold());
+        assertEquals(30_000, config.getCircuitBreakerResetTimeout());
     }
 
-    /**
-     * Tests that setting a null API URL via the {@link LibreTranslateConfigBuilder#apiUrl} method
-     * throws an {@link IllegalArgumentException} with the appropriate error message.
-     */
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = " ")
+    void shouldRejectMissingApiUrl(String apiUrl) {
+        LibreTranslateConfigBuilder builder = LibreTranslateConfig.builder();
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, () -> builder.apiUrl(apiUrl));
+
+        assertEquals("API URL cannot be null or blank", exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = " ")
+    void shouldRejectMissingApiKey(String apiKey) {
+        LibreTranslateConfigBuilder builder = builder();
+
+        assertThrows(IllegalArgumentException.class, () -> builder.apiKey(apiKey));
+    }
+
     @Test
-    void shouldThrowExceptionForNullApiUrl() {
-        LibreTranslateConfigBuilder builder = LibreTranslateConfig.builder().apiKey("test-key");
-        IllegalArgumentException exception = assertThrows(
-                IllegalArgumentException.class,
-                () -> builder.apiUrl(null),
-                "Expected IllegalArgumentException for null API URL"
-        );
-        assertEquals("API URL cannot be null or blank", exception.getMessage(), "Exception message should indicate null or blank API URL");
+    void shouldRequireApiUrlToBuild() {
+        LibreTranslateConfigBuilder builder = LibreTranslateConfig.builder();
+
+        assertThrows(IllegalArgumentException.class, builder::build);
     }
 
-    /**
-     * Tests that setting a blank API URL via the {@link LibreTranslateConfigBuilder#apiUrl} method
-     * throws an {@link IllegalArgumentException} with the appropriate error message.
-     */
+    @ParameterizedTest
+    @ValueSource(strings = {"libretranslate.example/translate", "ftp://libretranslate.example/translate", "http:///translate", "http://bad host"})
+    void shouldRejectApiUrlThatIsNotAnHttpUrl(String apiUrl) {
+        LibreTranslateConfigBuilder builder = LibreTranslateConfig.builder().apiUrl(apiUrl);
+
+        assertThrows(IllegalArgumentException.class, builder::build);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {99, 30_001})
+    void shouldRejectConnectionTimeoutOutOfRange(int timeout) {
+        LibreTranslateConfigBuilder builder = builder();
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> builder.connectionTimeout(timeout));
+
+        assertEquals("Connection timeout must be between 100 and 30000", exception.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {99, 60_001})
+    void shouldRejectSocketTimeoutOutOfRange(int timeout) {
+        LibreTranslateConfigBuilder builder = builder();
+
+        assertThrows(IllegalArgumentException.class, () -> builder.socketTimeout(timeout));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 101})
+    void shouldRejectMaxRequestsPerSecondOutOfRange(int maxRequestsPerSecond) {
+        LibreTranslateConfigBuilder builder = builder();
+
+        assertThrows(IllegalArgumentException.class, () -> builder.maxRequestsPerSecond(maxRequestsPerSecond));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 6})
+    void shouldRejectMaxRetriesOutOfRange(int maxRetries) {
+        LibreTranslateConfigBuilder builder = builder();
+
+        assertThrows(IllegalArgumentException.class, () -> builder.maxRetries(maxRetries));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {-1, 60_001})
+    void shouldRejectRateLimitCooldownOutOfRange(long cooldown) {
+        LibreTranslateConfigBuilder builder = builder();
+
+        assertThrows(IllegalArgumentException.class, () -> builder.rateLimitCooldown(cooldown));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 101})
+    void shouldRejectCircuitBreakerThresholdOutOfRange(int threshold) {
+        LibreTranslateConfigBuilder builder = builder();
+
+        assertThrows(IllegalArgumentException.class, () -> builder.circuitBreakerFailureThreshold(threshold));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {-1, 600_001})
+    void shouldRejectCircuitBreakerResetTimeoutOutOfRange(long resetTimeout) {
+        LibreTranslateConfigBuilder builder = builder();
+
+        assertThrows(IllegalArgumentException.class, () -> builder.circuitBreakerResetTimeout(resetTimeout));
+    }
+
     @Test
-    void shouldThrowExceptionForBlankApiUrl() {
-        LibreTranslateConfigBuilder builder = LibreTranslateConfig.builder().apiKey("test-key");
-        IllegalArgumentException exception = assertThrows(
-                IllegalArgumentException.class,
-                () -> builder.apiUrl(" "),
-                "Expected IllegalArgumentException for blank API URL"
-        );
-        assertEquals("API URL cannot be null or blank", exception.getMessage(), "Exception message should indicate null or blank API URL");
+    void shouldRejectNullRetryStrategy() {
+        LibreTranslateConfigBuilder builder = builder();
+
+        assertThrows(IllegalArgumentException.class, () -> builder.retryStrategy(null));
     }
-
-
-    /**
-     * Tests that setting an invalid connection timeout (below the allowed range) via the
-     * {@link LibreTranslateConfigBuilder#connectionTimeout} method throws an
-     * {@link IllegalArgumentException} with an error message indicating the valid range.
-     */
-    @Test
-    void shouldThrowExceptionForInvalidConnectionTimeout() {
-        LibreTranslateConfigBuilder builder = LibreTranslateConfig.builder().apiUrl("https://translate.fedilab.app/translate").apiKey("test-key");
-        IllegalArgumentException exception = assertThrows(
-                IllegalArgumentException.class,
-                () -> builder.connectionTimeout(50),
-                "Expected IllegalArgumentException for invalid connection timeout"
-        );
-        assertTrue(exception.getMessage().contains("Connection timeout must be between"), "Exception message should indicate valid range for connection timeout");
-    }
-
-    /**
-     * Tests that setting an invalid socket timeout (below the allowed range) via the
-     * {@link LibreTranslateConfigBuilder#socketTimeout} method throws an
-     * {@link IllegalArgumentException} with an error message indicating the valid range.
-     */
-    @Test
-    void shouldThrowExceptionForInvalidSocketTimeout() {
-        LibreTranslateConfigBuilder builder = LibreTranslateConfig.builder().apiUrl("https://translate.fedilab.app/translate").apiKey("test-key");
-        IllegalArgumentException exception = assertThrows(
-                IllegalArgumentException.class,
-                () -> builder.socketTimeout(50),
-                "Expected IllegalArgumentException for invalid socket timeout"
-        );
-        assertTrue(exception.getMessage().contains("Socket timeout must be between"), "Exception message should indicate valid range for socket timeout");
-    }
-
-    /**
-     * Tests that setting an invalid maximum requests per second (zero or negative) via the
-     * {@link LibreTranslateConfigBuilder#maxRequestsPerSecond} method throws an
-     * {@link IllegalArgumentException} with an error message indicating the valid range.
-     */
-    @Test
-    void shouldThrowExceptionForInvalidMaxRequestsPerSecond() {
-        LibreTranslateConfigBuilder builder = LibreTranslateConfig.builder().apiUrl("https://translate.fedilab.app/translate").apiKey("test-key");
-        IllegalArgumentException exception = assertThrows(
-                IllegalArgumentException.class,
-                () -> builder.maxRequestsPerSecond(0),
-                "Expected IllegalArgumentException for invalid max requests per second"
-        );
-        assertTrue(exception.getMessage().contains("Max requests per second must be between"), "Exception message should indicate valid range for max requests per second");
-    }
-
-
-    /**
-     * Tests that setting an invalid cleanup interval (below 1000 ms) via the
-     * {@link LibreTranslateConfigBuilder#cleanupIntervalMillis} method throws an
-     * {@link IllegalArgumentException} with the appropriate error message.
-     */
-    @Test
-    void shouldThrowExceptionForInvalidCleanupInterval() {
-        LibreTranslateConfigBuilder builder = LibreTranslateConfig.builder().apiUrl("https://translate.fedilab.app/translate").apiKey("test-key");
-        IllegalArgumentException exception = assertThrows(
-                IllegalArgumentException.class,
-                () -> builder.cleanupIntervalMillis(500),
-                "Expected IllegalArgumentException for invalid cleanup interval"
-        );
-        assertEquals("Cleanup interval must be at least 1000 ms", exception.getMessage(), "Exception message should indicate minimum cleanup interval");
-    }
-
-
 }

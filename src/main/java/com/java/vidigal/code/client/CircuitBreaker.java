@@ -4,16 +4,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * A thread-safe circuit breaker to prevent cascading failures in distributed systems.
+ * Thread-safe circuit breaker that stops calls to a failing service.
  * <p>
- * The circuit breaker operates in three states: {@link State#CLOSED}, {@link State#OPEN}, and
- * {@link State#HALF_OPEN}. In {@code CLOSED}, requests are allowed. After reaching the failure
- * threshold, it transitions to {@code OPEN}, rejecting requests. After a reset timeout, it moves
- * to {@code HALF_OPEN}, allowing a single test request. A successful test resets to {@code CLOSED},
- * while a failure reopens the circuit.
+ * While {@link State#CLOSED} every request is allowed. After the configured number of consecutive
+ * failures the breaker becomes {@link State#OPEN} and rejects requests. Once the reset timeout
+ * elapses it becomes {@link State#HALF_OPEN} and lets requests through again: a success closes
+ * the breaker, a failure reopens it.
  * </p>
  *
  * @author Vidigal
@@ -21,91 +19,91 @@ import java.util.concurrent.atomic.AtomicLong;
 public class CircuitBreaker {
 
     private static final Logger logger = LoggerFactory.getLogger(CircuitBreaker.class);
+
     private final int failureThreshold;
-    private final Duration resetTimeout;
-    private final AtomicLong failureCount = new AtomicLong();
-    private volatile State state = State.CLOSED;
-    private volatile long lastFailureTime;
+    private final long resetTimeoutNanos;
+
+    private State state = State.CLOSED;
+    private int consecutiveFailures;
+    private long openedAtNanos;
+
     /**
-     * Creates a circuit breaker with the specified failure threshold and reset timeout.
+     * Creates a closed circuit breaker.
      *
-     * @param threshold the number of consecutive failures to trigger {@code OPEN} state, must be positive
-     * @param timeout   the duration to wait in {@code OPEN} before transitioning to {@code HALF_OPEN}, must be non-negative
-     * @throws IllegalArgumentException if threshold is not positive or timeout is null/negative
+     * @param failureThreshold the number of consecutive failures that opens the breaker, must be positive
+     * @param resetTimeout     how long the breaker stays open before allowing requests again, must not be negative
+     * @throws IllegalArgumentException if a parameter is out of range
      */
-    public CircuitBreaker(int threshold, Duration timeout) {
-        if (threshold <= 0) {
+    public CircuitBreaker(int failureThreshold, Duration resetTimeout) {
+        if (failureThreshold <= 0) {
             throw new IllegalArgumentException("Failure threshold must be positive");
         }
-        if (timeout == null || timeout.isNegative()) {
+        if (resetTimeout == null || resetTimeout.isNegative()) {
             throw new IllegalArgumentException("Reset timeout must not be null or negative");
         }
-        this.failureThreshold = threshold;
-        this.resetTimeout = timeout;
+        this.failureThreshold = failureThreshold;
+        this.resetTimeoutNanos = resetTimeout.toNanos();
     }
 
     /**
-     * Checks if the circuit breaker is in the {@code OPEN} state.
-     * <p>
-     * If in {@code OPEN} and the reset timeout has elapsed, transitions to {@code HALF_OPEN}.
-     * </p>
+     * Tells whether requests must be rejected. An open breaker whose reset timeout has elapsed
+     * becomes half-open and allows requests again.
      *
-     * @return true if the circuit breaker is {@code OPEN}, false otherwise
+     * @return {@code true} if the breaker is open
      */
-    public boolean isOpen() {
-        if (state == State.OPEN && System.currentTimeMillis() - lastFailureTime > resetTimeout.toMillis()) {
+    public synchronized boolean isOpen() {
+        if (state == State.OPEN && System.nanoTime() - openedAtNanos >= resetTimeoutNanos) {
             state = State.HALF_OPEN;
-            logger.info("Circuit breaker transitioned to HALF_OPEN after timeout");
+            logger.info("Circuit breaker half-open: allowing trial requests");
         }
         return state == State.OPEN;
     }
 
     /**
-     * Records a successful request.
-     * <p>
-     * If in {@code HALF_OPEN}, transitions to {@code CLOSED} and resets the failure count.
-     * No action is taken in other states.
-     * </p>
+     * Records a successful request: the failure count is cleared and the breaker is closed.
      */
-    public void recordSuccess() {
-        if (state == State.HALF_OPEN) {
-            state = State.CLOSED;
-            failureCount.set(0);
-            logger.info("Circuit breaker transitioned to CLOSED after successful request");
+    public synchronized void recordSuccess() {
+        if (state != State.CLOSED) {
+            logger.info("Circuit breaker closed after a successful request");
         }
+        state = State.CLOSED;
+        consecutiveFailures = 0;
     }
 
     /**
-     * Records a failed request.
-     * <p>
-     * Increments the failure count and transitions to {@code OPEN} if the threshold is reached
-     * and the breaker is not already {@code OPEN}. Updates the last failure timestamp.
-     * </p>
+     * Records a failed request. The breaker opens when the failure threshold is reached or when
+     * a trial request fails while half-open.
      */
-    public void recordFailure() {
-        long failures = failureCount.incrementAndGet();
-        if (failures >= failureThreshold && state != State.OPEN) {
+    public synchronized void recordFailure() {
+        consecutiveFailures++;
+        if (state == State.OPEN) {
+            return;
+        }
+        if (state == State.HALF_OPEN || consecutiveFailures >= failureThreshold) {
             state = State.OPEN;
-            lastFailureTime = System.currentTimeMillis();
-            logger.warn("Circuit breaker opened after {} failures", failures);
+            openedAtNanos = System.nanoTime();
+            logger.warn("Circuit breaker opened after {} consecutive failures", consecutiveFailures);
         }
     }
 
     /**
-     * Enum representing the circuit breaker states.
+     * Returns the current state without triggering any transition.
+     *
+     * @return the current state
+     */
+    public synchronized State getState() {
+        return state;
+    }
+
+    /**
+     * Circuit breaker states.
      */
     public enum State {
-        /**
-         * Allows all requests to pass through.
-         */
+        /** Requests are allowed. */
         CLOSED,
-        /**
-         * Rejects all requests.
-         */
+        /** Requests are rejected. */
         OPEN,
-        /**
-         * Allows a single test request to probe system health.
-         */
+        /** Trial requests are allowed to check whether the service has recovered. */
         HALF_OPEN
     }
 }
