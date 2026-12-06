@@ -203,6 +203,12 @@ A custom `java.net.http.HttpClient` (proxy, TLS, executor) can be supplied with 
 
 `mvn verify` also writes the JaCoCo coverage report to `target/site/jacoco`.
 
+## Releases
+
+Releases are automated by the [`Release`](.github/workflows/release.yml) workflow. Every push to `main` that changes `src/` or `pom.xml` is tested, published to Maven Central and released on GitHub. When the version in `pom.xml` was already released, the patch number is incremented automatically; to release a new minor or major version, set it in `pom.xml`. Pull requests are only built and tested.
+
+The workflow needs the repository secrets `CENTRAL_USERNAME` and `CENTRAL_PASSWORD` (a Central Portal user token) and `GPG_PRIVATE_KEY` (plus `GPG_PASSPHRASE` if the key has one).
+
 ## Upgrading from 1.0
 
 - Java 25 and Jackson 3 (`tools.jackson`) are now required.
