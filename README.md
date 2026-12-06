@@ -41,11 +41,11 @@ Add the dependency to your `pom.xml`:
 <dependency>
     <groupId>io.github.vidigal-code</groupId>
     <artifactId>libretranslate-simple-java</artifactId>
-    <version>2.0.1</version>
+    <version>2.0.2</version>
 </dependency>
 ```
 
-Gradle: `implementation("io.github.vidigal-code:libretranslate-simple-java:2.0.1")`
+Gradle: `implementation("io.github.vidigal-code:libretranslate-simple-java:2.0.2")`
 
 ### LibreTranslate server and API key
 
