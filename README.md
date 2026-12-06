@@ -35,21 +35,17 @@ The library is organized into modular packages:
 
 ### Installation
 
-Build and install the library into your local Maven repository:
-
-```bash
-mvn install
-```
-
-Then add it to your `pom.xml`:
+Add the dependency to your `pom.xml`:
 
 ```xml
 <dependency>
-    <groupId>com.java.vidigal.code</groupId>
+    <groupId>io.github.vidigal-code</groupId>
     <artifactId>libretranslate-simple-java</artifactId>
-    <version>2.0.0</version>
+    <version>2.0.1</version>
 </dependency>
 ```
+
+Gradle: `implementation("io.github.vidigal-code:libretranslate-simple-java:2.0.1")`
 
 ### LibreTranslate server and API key
 
